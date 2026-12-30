@@ -23,18 +23,17 @@ test.describe("DropLink Simple Direct Sharing", () => {
     await expect(bobPage.getByTestId("local-device-name")).toHaveText("Bob Pixel Phone");
     await expect(alicePage.getByText("Bob Pixel Phone")).toBeVisible({ timeout: 10_000 });
 
-    // 2. Same-Wi-Fi discovery shows the peer device automatically
+    // 2. Same-Wi-Fi discovery shows the peer device automatically; 1-click Connect pairs immediately
     await expect(alicePage.getByRole("button", { name: /Connect/i })).toBeVisible({
       timeout: 10_000,
     });
     await alicePage.getByRole("button", { name: /Connect/i }).first().click();
 
-    // 3. Bob approves 1-click Wi-Fi invite
-    await expect(bobPage.getByText("Accept Device Connection?")).toBeVisible({ timeout: 10_000 });
-    await bobPage.getByRole("button", { name: "Approve" }).click();
-
-    // 4. WebRTC P2P connects automatically
+    // 3. WebRTC P2P connects automatically with NO connection approval needed
     await expect(alicePage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(bobPage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
       timeout: 15_000,
     });
 
@@ -137,20 +136,13 @@ test.describe("DropLink Simple Direct Sharing", () => {
 
     await bobPage.goto("/");
     await expect(bobPage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
-
-    // 1b. Bob renames his device and Alice sees the updated name on Same Wi-Fi
-    await bobPage.getByRole("button", { name: "Rename" }).click();
-    await bobPage.getByLabel("Device name").fill("Bob Pixel Phone");
-    await bobPage.getByRole("button", { name: "Save" }).click();
-    await expect(bobPage.getByTestId("local-device-name")).toHaveText("Bob Pixel Phone");
-    await expect(alicePage.getByText("Bob Pixel Phone")).toBeVisible({ timeout: 10_000 });
     await bobPage.locator("input[type='text']").fill(code!);
     await bobPage.getByRole("button", { name: "Join" }).click();
 
-    await expect(alicePage.getByText("Accept Device Connection?")).toBeVisible({ timeout: 10_000 });
-    await alicePage.getByRole("button", { name: "Approve" }).click();
-
     await expect(alicePage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(bobPage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
       timeout: 15_000,
     });
 

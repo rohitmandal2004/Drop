@@ -41,6 +41,14 @@ export class ConnectionManager {
     return this.state;
   }
 
+  get sessionId(): string {
+    return this.options.sessionId;
+  }
+
+  acceptOffer(offer: { sdp: string; type: RTCSdpType }): Promise<void> {
+    return this.handleOffer(offer);
+  }
+
   get channel(): RTCDataChannel | null {
     return this.dataChannel;
   }

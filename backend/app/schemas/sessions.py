@@ -31,6 +31,8 @@ class SessionResponse(BaseModel):
     creator_device_id: str
     peer_user_id: str | None = None
     peer_device_id: str | None = None
+    peer_device_name: str | None = None
+    peer_platform: str | None = None
     status: str
     pairing_method: str
     pairing_code: str | None = None

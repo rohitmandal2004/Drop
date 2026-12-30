@@ -32,13 +32,8 @@ def test_websocket_signaling_requires_auth_and_session_approval(client: TestClie
         headers=alice_headers,
         json={"device_id": alice_dev, "pairing_method": "code"},
     ).json()
-    client.post(
-        "/api/v1/sessions/join",
-        headers=bob_headers,
-        json={"device_id": bob_dev, "pairing_code": sess["pairing_code"]},
-    )
 
-    # Unapproved SDP offer must be rejected
+    # Unpaired session SDP offer must be rejected
     with client.websocket_connect(f"/ws/signaling?token={alice_token}&device_id={alice_dev}") as ws_a:
         initial = ws_a.receive_json()
         assert initial["type"] == "nearby_devices"
@@ -46,7 +41,7 @@ def test_websocket_signaling_requires_auth_and_session_approval(client: TestClie
             {
                 "type": "sdp_offer",
                 "sessionId": sess["id"],
-                "targetDeviceId": bob_dev,
+                "targetDeviceId": alice_dev,
                 "payload": {"sdp": "v=0", "type": "offer"},
             }
         )
@@ -54,12 +49,14 @@ def test_websocket_signaling_requires_auth_and_session_approval(client: TestClie
         assert err["type"] == "error"
         assert err["payload"]["code"] == "SESSION_NOT_PAIRED"
 
-    # Approve session, then connect both peers and exchange SDP offer
-    client.post(
-        f"/api/v1/sessions/{sess['id']}/approve",
-        headers=alice_headers,
-        json={"approved": True},
+    # Bob joins via pairing code -> pairs immediately with zero approval needed
+    join_resp = client.post(
+        "/api/v1/sessions/join",
+        headers=bob_headers,
+        json={"device_id": bob_dev, "pairing_code": sess["pairing_code"]},
     )
+    assert join_resp.status_code == 200
+    assert join_resp.json()["status"] == "paired"
 
     with (
         client.websocket_connect(f"/ws/signaling?token={alice_token}&device_id={alice_dev}") as ws_a,

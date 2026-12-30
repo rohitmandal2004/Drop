@@ -368,26 +368,64 @@ class DropLinkRuntime {
     sig.on("pairing_approved", (env) => {
       const store = useAppStore.getState();
       const active = store.activeSession;
-      if (active && env.sessionId === active.id) {
-        const payload = env.payload as {
-          peerDeviceName?: string;
-          peerPlatform?: string;
-        };
-        store.setActiveSession({ ...active, status: "paired" });
-        if (env.fromDeviceId) {
-          const nearby = store.nearbyDevices.find((d) => d.deviceId === env.fromDeviceId);
-          store.setPairedPeer({
-            deviceId: env.fromDeviceId,
-            name: payload.peerDeviceName ?? nearby?.name ?? store.pairedPeer?.name ?? "Connected Device",
-            platform: payload.peerPlatform ?? nearby?.platform ?? store.pairedPeer?.platform ?? "web",
-          });
-        }
-        store.setStatusBanner({
-          kind: "success",
-          message: "Pairing approved. Establishing peer-to-peer connection...",
+      if (!env.sessionId) return;
+
+      const payload = env.payload as {
+        peerDeviceName?: string;
+        peerPlatform?: string;
+      };
+      const wasPendingApproval =
+        active?.id === env.sessionId && active.status === "pending_approval";
+
+      if (active?.id === env.sessionId && active.status === "paired") {
+        return;
+      }
+
+      const peerId = env.fromDeviceId ?? active?.peerDeviceId ?? null;
+      const nearby = peerId
+        ? store.nearbyDevices.find((d) => d.deviceId === peerId)
+        : undefined;
+      const peerName =
+        payload.peerDeviceName ?? nearby?.name ?? store.pairedPeer?.name ?? "Connected Device";
+
+      if (active && active.id === env.sessionId) {
+        store.setActiveSession({
+          ...active,
+          peerDeviceId: peerId,
+          status: "paired",
         });
-        if (env.fromDeviceId) {
-          void this.openPeerConnection(active.id, env.fromDeviceId, true).catch(() => {});
+      } else {
+        store.setActiveSession({
+          id: env.sessionId,
+          creatorUserId: store.currentDevice?.userId ?? "",
+          creatorDeviceId: store.currentDevice?.id ?? "",
+          peerDeviceId: peerId,
+          status: "paired",
+          pairingMethod: "direct_invite",
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      if (peerId) {
+        store.setPairedPeer({
+          deviceId: peerId,
+          name: peerName,
+          platform:
+            payload.peerPlatform ?? nearby?.platform ?? store.pairedPeer?.platform ?? "web",
+        });
+      }
+
+      store.setStatusBanner({
+        kind: "success",
+        message: `Connected to ${peerName}. Establishing peer-to-peer connection...`,
+      });
+
+      if (peerId) {
+        if (wasPendingApproval) {
+          void this.openPeerConnection(env.sessionId, peerId, true).catch(() => {});
+        } else if (!this.connection || this.connection.sessionId !== env.sessionId) {
+          this.prepareReceiverConnection(env.sessionId, peerId);
         }
       }
     });
@@ -407,8 +445,11 @@ class DropLinkRuntime {
     });
 
     sig.on("sdp_offer", (env) => {
-      if (!this.connection && env.sessionId && env.fromDeviceId) {
+      if ((!this.connection || this.connection.sessionId !== env.sessionId) && env.sessionId && env.fromDeviceId) {
         this.prepareReceiverConnection(env.sessionId, env.fromDeviceId);
+        void this.connection
+          ?.acceptOffer(env.payload as { sdp: string; type: RTCSdpType })
+          .catch(() => {});
       }
     });
 
@@ -477,17 +518,26 @@ class DropLinkRuntime {
       deviceId: localDevice.id,
       targetDeviceId,
     });
+    const peerName = session.peerDeviceName ?? target?.name ?? "Nearby Device";
     store.setActiveSession(session);
     store.setPairedPeer({
       deviceId: targetDeviceId,
-      name: target?.name ?? "Nearby Device",
-      platform: target?.platform ?? "web",
+      name: peerName,
+      platform: session.peerPlatform ?? target?.platform ?? "web",
     });
-    this.prepareReceiverConnection(session.id, targetDeviceId);
-    store.setStatusBanner({
-      kind: "info",
-      message: `Invitation sent to ${target?.name ?? "device"}. Waiting for approval...`,
-    });
+    if (session.status === "paired") {
+      store.setStatusBanner({
+        kind: "info",
+        message: `Connecting directly to ${peerName}...`,
+      });
+      void this.openPeerConnection(session.id, targetDeviceId, true).catch(() => {});
+    } else {
+      this.prepareReceiverConnection(session.id, targetDeviceId);
+      store.setStatusBanner({
+        kind: "info",
+        message: `Invitation sent to ${peerName}. Waiting for approval...`,
+      });
+    }
   }
 
   async joinWithQrOrCode(rawInput: string): Promise<void> {
@@ -516,16 +566,25 @@ class DropLinkRuntime {
     store.setActiveSession(joined);
     if (joined.creatorDeviceId) {
       const nearby = store.nearbyDevices.find((d) => d.deviceId === joined.creatorDeviceId);
+      const peerName = joined.peerDeviceName ?? nearby?.name ?? "Paired Device";
       store.setPairedPeer({
         deviceId: joined.creatorDeviceId,
-        name: nearby?.name ?? "Paired Device",
-        platform: nearby?.platform ?? "web",
+        name: peerName,
+        platform: joined.peerPlatform ?? nearby?.platform ?? "web",
       });
+      if (joined.status === "paired") {
+        store.setStatusBanner({
+          kind: "info",
+          message: `Connecting directly to ${peerName}...`,
+        });
+        void this.openPeerConnection(joined.id, joined.creatorDeviceId, true).catch(() => {});
+        return;
+      }
       this.prepareReceiverConnection(joined.id, joined.creatorDeviceId);
     }
     store.setStatusBanner({
       kind: "info",
-      message: "Connected to session. Waiting for the other device to tap Approve...",
+      message: "Connected to session. Establishing connection...",
     });
   }
 

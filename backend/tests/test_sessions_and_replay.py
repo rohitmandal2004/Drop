@@ -33,14 +33,15 @@ def test_pairing_code_qr_anti_replay_and_approval(client: TestClient) -> None:
     assert len(session["pairing_code"]) == 8
     assert session["qr_token"]
 
-    # Bob joins using QR token -> transitions to pending_approval
+    # Bob joins using QR token -> pairs immediately with zero approval needed
     join_resp = client.post(
         "/api/v1/sessions/join",
         headers=bob_headers,
         json={"device_id": bob_dev, "qr_token": session["qr_token"]},
     )
     assert join_resp.status_code == 200
-    assert join_resp.json()["status"] == "pending_approval"
+    assert join_resp.json()["status"] == "paired"
+    assert join_resp.json()["peer_device_name"] == "Alice Chrome"
 
     # Replay attempt with the same QR token fails
     replay_resp = client.post(
@@ -49,23 +50,6 @@ def test_pairing_code_qr_anti_replay_and_approval(client: TestClient) -> None:
         json={"device_id": eve_dev, "qr_token": session["qr_token"]},
     )
     assert replay_resp.status_code == 404
-
-    # Bob cannot approve his own join; only Alice (creator) can approve
-    bob_approve = client.post(
-        f"/api/v1/sessions/{session['id']}/approve",
-        headers=bob_headers,
-        json={"approved": True},
-    )
-    assert bob_approve.status_code == 403
-
-    # Alice approves -> session becomes paired
-    alice_approve = client.post(
-        f"/api/v1/sessions/{session['id']}/approve",
-        headers=alice_headers,
-        json={"approved": True},
-    )
-    assert alice_approve.status_code == 200
-    assert alice_approve.json()["status"] == "paired"
 
     # Eve cannot read session metadata
     eve_get = client.get(f"/api/v1/sessions/{session['id']}", headers=eve_headers)

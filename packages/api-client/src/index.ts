@@ -1,6 +1,7 @@
 import type {
   CloudUploadInitResponse,
   DeviceInfo,
+  DevicePlatform,
   DeviceRegistrationRequest,
   IceServerConfig,
   PairingSession,
@@ -204,6 +205,8 @@ export class DropLinkApiClient implements CloudApiAdapter {
       creator_device_id: string;
       peer_user_id?: string | null;
       peer_device_id?: string | null;
+      peer_device_name?: string | null;
+      peer_platform?: DevicePlatform | null;
       status: PairingSession["status"];
       pairing_method: PairingSession["pairingMethod"];
       expires_at: string;
@@ -222,6 +225,8 @@ export class DropLinkApiClient implements CloudApiAdapter {
       creatorDeviceId: r.creator_device_id,
       peerUserId: r.peer_user_id,
       peerDeviceId: r.peer_device_id,
+      peerDeviceName: r.peer_device_name ?? null,
+      peerPlatform: r.peer_platform ?? null,
       status: r.status,
       pairingMethod: r.pairing_method,
       expiresAt: r.expires_at,
@@ -239,6 +244,8 @@ export class DropLinkApiClient implements CloudApiAdapter {
       creator_device_id: string;
       peer_user_id?: string | null;
       peer_device_id?: string | null;
+      peer_device_name?: string | null;
+      peer_platform?: DevicePlatform | null;
       status: PairingSession["status"];
       pairing_method: PairingSession["pairingMethod"];
       expires_at: string;
@@ -256,6 +263,8 @@ export class DropLinkApiClient implements CloudApiAdapter {
       creatorDeviceId: r.creator_device_id,
       peerUserId: r.peer_user_id,
       peerDeviceId: r.peer_device_id,
+      peerDeviceName: r.peer_device_name ?? null,
+      peerPlatform: r.peer_platform ?? null,
       status: r.status,
       pairingMethod: r.pairing_method,
       expiresAt: r.expires_at,

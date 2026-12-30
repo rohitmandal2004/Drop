@@ -142,25 +142,30 @@ async def join_session(
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Device is blocked")
 
+    now_iso = utc_iso()
     updated = await repo.update_session(
         session["id"],
         {
             "peer_user_id": user.user_id,
             "peer_device_id": peer_device["id"],
-            "status": "pending_approval",
+            "status": "paired",
+            "approved_at": now_iso,
         },
     )
     assert updated is not None
 
+    creator_device = await repo.get_device(session["creator_device_id"])
+
     await redis_store.publish_device_signal(
         session["creator_device_id"],
         {
-            "type": "pairing_request",
+            "type": "pairing_approved",
             "sessionId": session["id"],
             "fromDeviceId": peer_device["id"],
             "targetDeviceId": session["creator_device_id"],
-            "timestamp": utc_iso(),
+            "timestamp": now_iso,
             "payload": {
+                "approved": True,
                 "peerDeviceId": peer_device["id"],
                 "peerDeviceName": peer_device["device_name"],
                 "peerPlatform": peer_device["platform"],
@@ -174,6 +179,8 @@ async def join_session(
         creator_device_id=updated["creator_device_id"],
         peer_user_id=updated.get("peer_user_id"),
         peer_device_id=updated.get("peer_device_id"),
+        peer_device_name=creator_device["device_name"] if creator_device else None,
+        peer_platform=creator_device["platform"] if creator_device else None,
         status=updated["status"],
         pairing_method=updated["pairing_method"],
         expires_at=str(updated["expires_at"]),
@@ -188,7 +195,7 @@ async def direct_invite_device(
     repo: Annotated[DatabaseRepository, Depends(get_repo)],
     redis_store: Annotated[RedisStore, Depends(get_redis)],
 ) -> SessionResponse:
-    """One-tap Wi-Fi/LAN pairing invite targeting an online nearby device."""
+    """One-tap Wi-Fi/LAN pairing connecting directly to an online nearby device."""
     my_device = await repo.get_device(body.device_id)
     if not my_device or my_device["user_id"] != user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid device")
@@ -197,15 +204,16 @@ async def direct_invite_device(
     if not target_device:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target device offline")
 
+    now_iso = utc_iso()
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
-    # Target device acts as approver (creator_user_id) so approve_session authorizes target
     session = await repo.create_session(
         {
             "creator_user_id": target_device["user_id"],
             "creator_device_id": target_device["id"],
             "peer_user_id": user.user_id,
             "peer_device_id": my_device["id"],
-            "status": "pending_approval",
+            "status": "paired",
+            "approved_at": now_iso,
             "pairing_method": "direct_invite",
             "expires_at": expires_at,
         }
@@ -214,12 +222,13 @@ async def direct_invite_device(
     await redis_store.publish_device_signal(
         target_device["id"],
         {
-            "type": "pairing_request",
+            "type": "pairing_approved",
             "sessionId": session["id"],
             "fromDeviceId": my_device["id"],
             "targetDeviceId": target_device["id"],
-            "timestamp": utc_iso(),
+            "timestamp": now_iso,
             "payload": {
+                "approved": True,
                 "peerDeviceId": my_device["id"],
                 "peerDeviceName": my_device["device_name"],
                 "peerPlatform": my_device["platform"],
@@ -233,6 +242,8 @@ async def direct_invite_device(
         creator_device_id=session["creator_device_id"],
         peer_user_id=session.get("peer_user_id"),
         peer_device_id=session.get("peer_device_id"),
+        peer_device_name=target_device["device_name"],
+        peer_platform=target_device["platform"],
         status=session["status"],
         pairing_method=session["pairing_method"],
         expires_at=str(session["expires_at"]),
