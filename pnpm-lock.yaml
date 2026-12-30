@@ -145,6 +145,9 @@ importers:
       typescript:
         specifier: ^5.8.2
         version: 5.9.3
+      vite:
+        specifier: ^6.1.0
+        version: 6.4.6(jiti@2.7.0)(lightningcss@1.33.0)
       vitest:
         specifier: ^3.0.9
         version: 3.2.7(jiti@2.7.0)(lightningcss@1.33.0)

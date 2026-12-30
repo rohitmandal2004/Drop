@@ -85,7 +85,7 @@ Use [fly.toml](file:///c:/Users/rohit/OneDrive/Desktop/drop/infrastructure/deplo
    - **Root Directory**: `.` (repo root)
    - **Framework Preset**: `Vite`
    - **Install Command**: `pnpm install --frozen-lockfile`
-   - **Build Command**: `pnpm --filter @droplink/web build`
+   - **Build Command**: `pnpm turbo run build --filter=@droplink/web`
    - **Output Directory**: `apps/web/dist`
    *(If you want SPA route rewrites automatically, copy [vercel.json](file:///c:/Users/rohit/OneDrive/Desktop/drop/infrastructure/deployment/vercel.json) to the repo root `vercel.json` before pushing.)*
 3. Add **Environment Variables** in Vercel:
