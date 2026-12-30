@@ -6,6 +6,7 @@ import {
   MIN_CHUNK_SIZE,
   pairingCodeSchema,
   sanitizeFilename,
+  sanitizeRelativePath,
   transferInitSchema,
   validateChunkBoundaries,
 } from "../index.js";
@@ -132,5 +133,13 @@ describe("devicePlatformSchema", () => {
     for (const p of ["ios", "android", "windows", "macos", "web"]) {
       expect(devicePlatformSchema.parse(p)).toBe(p);
     }
+  });
+});
+
+describe("sanitizeRelativePath", () => {
+  it("preserves clean subfolder hierarchy while neutralizing traversal and reserved names", () => {
+    expect(sanitizeRelativePath("Photos/2026/beach.jpg")).toBe("Photos/2026/beach.jpg");
+    expect(sanitizeRelativePath("../../etc/passwd")).toBe("etc/passwd");
+    expect(sanitizeRelativePath("Folder\\CON\\..\\report.pdf")).toBe("Folder/_CON/report.pdf");
   });
 });

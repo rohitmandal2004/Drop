@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeCrc32,
   DEFAULT_CHUNK_SIZE,
   ReceiverChunkTracker,
   SenderChunkWindow,
+  updateCrc32,
 } from "../index.js";
 
 describe("SenderChunkWindow", () => {
@@ -29,6 +31,32 @@ describe("SenderChunkWindow", () => {
     expect(window.inFlightCount).toBe(7);
     expect(window.canSend(9 * DEFAULT_CHUNK_SIZE)).toBe(false);
     expect(window.canSend(0)).toBe(true);
+  });
+
+  it("identifies timed-out in-flight chunks for stall retransmission", () => {
+    const window = new SenderChunkWindow({
+      fileSizeBytes: DEFAULT_CHUNK_SIZE * 2,
+      chunkSize: DEFAULT_CHUNK_SIZE,
+      maxInFlight: 4,
+    });
+
+    const c0 = window.claimNextChunk(1000);
+    expect(c0?.chunkIndex).toBe(0);
+    expect(window.getTimedOutChunks(2500, 4000)).toEqual([]);
+
+    const timedOut = window.getTimedOutChunks(5100, 4000);
+    expect(timedOut.map((e) => e.chunkIndex)).toEqual([0]);
+    // Immediately after retransmission, timer is reset
+    expect(window.getTimedOutChunks(5200, 4000)).toEqual([]);
+  });
+
+  it("matches streaming updateCrc32 with one-shot computeCrc32", () => {
+    const full = new TextEncoder().encode("DropLink streaming ZIP CRC32 verification");
+    const oneShot = computeCrc32(full);
+    let state = 0xffffffff;
+    state = updateCrc32(state, full.subarray(0, 12));
+    state = updateCrc32(state, full.subarray(12));
+    expect((state ^ 0xffffffff) >>> 0).toBe(oneShot);
   });
 });
 

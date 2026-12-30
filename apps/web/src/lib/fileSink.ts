@@ -6,12 +6,60 @@ export interface IncomingFileResult {
   downloadUrl: string;
   file?: File;
   opfsKey?: string;
+  savedName?: string;
   storageMode: "directory" | "opfs" | "memory";
 }
 
 interface OpfsWorkerSession {
   write: (offset: number, data: Uint8Array) => Promise<void>;
   close: (keep: boolean) => Promise<void>;
+}
+
+/**
+ * Resolves nested subdirectories (if `relativePath` contains subfolders) and
+ * deduplicates colliding filenames (`photo.jpg` -> `photo (2).jpg`) so existing
+ * files in the user's Save Folder are never silently overwritten.
+ */
+async function resolveUniqueSaveFileHandle(
+  rootDir: FileSystemDirectoryHandle,
+  fallbackName: string,
+  relativePath?: string
+): Promise<{ handle: FileSystemFileHandle; savedName: string }> {
+  const parts = (relativePath ?? fallbackName)
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== "." && s !== "..");
+
+  const fileName = parts.pop() || fallbackName || "untitled";
+  let targetDir = rootDir;
+  const createdFolders: string[] = [];
+
+  for (const folder of parts) {
+    targetDir = await targetDir.getDirectoryHandle(folder, { create: true });
+    createdFolders.push(folder);
+  }
+
+  const dotIdx = fileName.lastIndexOf(".");
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx) : "";
+
+  let candidate = fileName;
+  let suffix = 2;
+  while (suffix <= 500) {
+    try {
+      await targetDir.getFileHandle(candidate, { create: false });
+      candidate = `${stem} (${suffix})${ext}`;
+      suffix++;
+    } catch {
+      // File does not exist yet — safe to create without overwriting
+      break;
+    }
+  }
+
+  const handle = await targetDir.getFileHandle(candidate, { create: true });
+  const savedName =
+    createdFolders.length > 0 ? `${createdFolders.join("/")}/${candidate}` : candidate;
+  return { handle, savedName };
 }
 
 /**
@@ -165,6 +213,7 @@ export async function clearAllOpfsTempFiles(): Promise<void> {
 /**
  * Creates a progressive 3-tier ChunkSink for incoming files:
  *  1. Direct-to-folder File System Access API (Windows/macOS Chrome/Edge when Save Folder is chosen)
+ *     — preserves nested subfolders and auto-deduplicates colliding filenames.
  *  2. Origin Private File System (OPFS) disk streaming (iOS Safari, macOS Safari, Android Chrome/Firefox, Windows/macOS)
  *     — streams chunks straight to disk in O(1) RAM and produces a zero-copy disk-backed File/Blob URL.
  *  3. Optimized in-memory Blob fallback (Private Browsing / older browsers) without redundant buffer copies.
@@ -172,15 +221,20 @@ export async function clearAllOpfsTempFiles(): Promise<void> {
 export async function createIncomingFileSink(params: {
   fileId: string;
   name: string;
+  relativePath?: string;
   mimeType: string;
   preferredSaveHandle: FileSystemDirectoryHandle | null;
   onFinalized: (result: IncomingFileResult, verified: boolean) => void;
 }): Promise<ChunkSink> {
-  const { fileId, name, mimeType, preferredSaveHandle, onFinalized } = params;
+  const { fileId, name, relativePath, mimeType, preferredSaveHandle, onFinalized } = params;
 
-  // Tier 1: Direct Save Folder (File System Access API)
+  // Tier 1: Direct Save Folder (File System Access API) with subfolder & collision protection
   if (preferredSaveHandle) {
-    const fh = await preferredSaveHandle.getFileHandle(name, { create: true });
+    const { handle: fh, savedName } = await resolveUniqueSaveFileHandle(
+      preferredSaveHandle,
+      name,
+      relativePath
+    );
     const writable = await fh.createWritable();
     return {
       writeChunk: async (offset, data) => {
@@ -188,7 +242,7 @@ export async function createIncomingFileSink(params: {
       },
       finalize: async (verified) => {
         await writable.close();
-        onFinalized({ downloadUrl: "", storageMode: "directory" }, verified);
+        onFinalized({ downloadUrl: "", savedName, storageMode: "directory" }, verified);
       },
     };
   }
@@ -214,7 +268,6 @@ export async function createIncomingFileSink(params: {
               return;
             }
             const rawFile = await opfsHandle.getFile();
-            // Wrap in a File with the real filename & MIME type while preserving disk backing via Blob slice
             const typedFile = new File([rawFile], name, {
               type: mimeType,
               lastModified: Date.now(),
@@ -231,7 +284,6 @@ export async function createIncomingFileSink(params: {
       // Safari 15.2–16.x fallback: Worker SyncAccessHandle
       const workerSession = createOpfsWorkerSession(OPFS_DIR_NAME, opfsKey);
       if (workerSession) {
-        // Test opening immediately so we gracefully fall back to memory if blocked
         try {
           await workerSession.write(0, new Uint8Array(0));
           return {

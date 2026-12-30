@@ -2,6 +2,7 @@ import type { SignalingEnvelope, SignalingMessageType } from "@droplink/shared-t
 
 export interface WebSocketLike {
   readonly readyState: number;
+  readonly bufferedAmount?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   onopen: ((ev: unknown) => void) | null;
@@ -58,6 +59,10 @@ export class SignalingClient {
 
   get isConnected(): boolean {
     return this.ws !== null && this.ws.readyState === WS_OPEN;
+  }
+
+  get bufferedAmount(): number {
+    return this.ws?.bufferedAmount ?? 0;
   }
 
   on(type: SignalingMessageType | "*", handler: SignalingHandler): () => void {

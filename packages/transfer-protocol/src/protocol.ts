@@ -63,6 +63,7 @@ export interface FileMetadataMessage extends BaseProtocolMessage {
   fileId: string;
   fileIndex: number;
   name: string;
+  relativePath?: string | undefined;
   mimeType: string;
   sizeBytes: number;
   totalChunks: number;
@@ -151,13 +152,17 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-export function computeCrc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
+export function updateCrc32(crc: number, bytes: Uint8Array): number {
+  let c = crc >>> 0;
   for (let i = 0; i < bytes.length; i++) {
     const byte = bytes[i]!;
-    crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+    c = CRC32_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8);
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return c >>> 0;
+}
+
+export function computeCrc32(bytes: Uint8Array): number {
+  return (updateCrc32(0xffffffff, bytes) ^ 0xffffffff) >>> 0;
 }
 
 export function uuidToBytes(uuid: string): Uint8Array {

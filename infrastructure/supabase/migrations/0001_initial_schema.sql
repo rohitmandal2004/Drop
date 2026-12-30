@@ -1,5 +1,7 @@
 -- ============================================================================
 -- DropLink Initial Database Migration (0001_initial_schema.sql)
+-- Idempotent: safe to re-run or run on a Supabase project with an existing
+-- public.profiles table.
 -- Tables: profiles, devices, transfer_sessions, transfers, transfer_chunks,
 --         shared_links, transfer_history, blocked_devices
 -- Never stores file binary contents or permanent storage credentials.
@@ -21,33 +23,49 @@ $$;
 -- ----------------------------------------------------------------------------
 -- 1. profiles
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.profiles (
+CREATE TABLE IF NOT EXISTS public.profiles (
     id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    display_name TEXT NOT NULL CHECK (char_length(display_name) BETWEEN 1 AND 80),
+    display_name TEXT NOT NULL DEFAULT 'DropLink User' CHECK (char_length(display_name) BETWEEN 1 AND 80),
     avatar_url TEXT,
     storage_quota_bytes BIGINT NOT NULL DEFAULT 10737418240 CHECK (storage_quota_bytes >= 0),
     storage_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (storage_used_bytes >= 0),
-    default_chunk_size INTEGER NOT NULL DEFAULT 262144 CHECK (default_chunk_size BETWEEN 65536 AND 1048576),
+    default_chunk_size INTEGER NOT NULL DEFAULT 262144 CHECK (default_chunk_size BETWEEN 16384 AND 1048576),
     default_max_in_flight INTEGER NOT NULL DEFAULT 8 CHECK (default_max_in_flight BETWEEN 1 AND 32),
     require_cloud_consent BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Ensure DropLink columns exist if public.profiles was created earlier by a Supabase starter template
+ALTER TABLE public.profiles
+    ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT 'DropLink User',
+    ADD COLUMN IF NOT EXISTS avatar_url TEXT,
+    ADD COLUMN IF NOT EXISTS storage_quota_bytes BIGINT NOT NULL DEFAULT 10737418240,
+    ADD COLUMN IF NOT EXISTS storage_used_bytes BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS default_chunk_size INTEGER NOT NULL DEFAULT 262144,
+    ADD COLUMN IF NOT EXISTS default_max_in_flight INTEGER NOT NULL DEFAULT 8,
+    ADD COLUMN IF NOT EXISTS require_cloud_consent BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+DROP TRIGGER IF EXISTS trg_profiles_updated_at ON public.profiles;
 CREATE TRIGGER trg_profiles_updated_at
     BEFORE UPDATE ON public.profiles
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "profiles_select_own" ON public.profiles;
 CREATE POLICY "profiles_select_own"
     ON public.profiles FOR SELECT
     USING (auth.uid() = id);
 
+DROP POLICY IF EXISTS "profiles_insert_own" ON public.profiles;
 CREATE POLICY "profiles_insert_own"
     ON public.profiles FOR INSERT
     WITH CHECK (auth.uid() = id);
 
+DROP POLICY IF EXISTS "profiles_update_own" ON public.profiles;
 CREATE POLICY "profiles_update_own"
     ON public.profiles FOR UPDATE
     USING (auth.uid() = id)
@@ -56,7 +74,7 @@ CREATE POLICY "profiles_update_own"
 -- ----------------------------------------------------------------------------
 -- 2. devices
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.devices (
+CREATE TABLE IF NOT EXISTS public.devices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL CHECK (char_length(device_name) BETWEEN 1 AND 100),
@@ -72,28 +90,33 @@ CREATE TABLE public.devices (
     UNIQUE (user_id, device_fingerprint)
 );
 
-CREATE INDEX idx_devices_user_id ON public.devices(user_id) WHERE revoked_at IS NULL;
-CREATE INDEX idx_devices_last_seen ON public.devices(last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_devices_user_id ON public.devices(user_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON public.devices(last_seen_at DESC);
 
+DROP TRIGGER IF EXISTS trg_devices_updated_at ON public.devices;
 CREATE TRIGGER trg_devices_updated_at
     BEFORE UPDATE ON public.devices
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 ALTER TABLE public.devices ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "devices_select_own" ON public.devices;
 CREATE POLICY "devices_select_own"
     ON public.devices FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "devices_insert_own" ON public.devices;
 CREATE POLICY "devices_insert_own"
     ON public.devices FOR INSERT
     WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "devices_update_own" ON public.devices;
 CREATE POLICY "devices_update_own"
     ON public.devices FOR UPDATE
     USING (auth.uid() = user_id)
     WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "devices_delete_own" ON public.devices;
 CREATE POLICY "devices_delete_own"
     ON public.devices FOR DELETE
     USING (auth.uid() = user_id);
@@ -101,7 +124,7 @@ CREATE POLICY "devices_delete_own"
 -- ----------------------------------------------------------------------------
 -- 3. transfer_sessions
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.transfer_sessions (
+CREATE TABLE IF NOT EXISTS public.transfer_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     creator_user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     creator_device_id UUID NOT NULL REFERENCES public.devices(id) ON DELETE CASCADE,
@@ -117,30 +140,35 @@ CREATE TABLE public.transfer_sessions (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_sessions_creator_user ON public.transfer_sessions(creator_user_id, status);
-CREATE INDEX idx_sessions_peer_user ON public.transfer_sessions(peer_user_id, status);
-CREATE INDEX idx_sessions_expires_at ON public.transfer_sessions(expires_at)
+CREATE INDEX IF NOT EXISTS idx_sessions_creator_user ON public.transfer_sessions(creator_user_id, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_peer_user ON public.transfer_sessions(peer_user_id, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON public.transfer_sessions(expires_at)
     WHERE status IN ('open', 'pending_approval', 'paired');
 
+DROP TRIGGER IF EXISTS trg_transfer_sessions_updated_at ON public.transfer_sessions;
 CREATE TRIGGER trg_transfer_sessions_updated_at
     BEFORE UPDATE ON public.transfer_sessions
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 ALTER TABLE public.transfer_sessions ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "sessions_select_participant" ON public.transfer_sessions;
 CREATE POLICY "sessions_select_participant"
     ON public.transfer_sessions FOR SELECT
     USING (auth.uid() = creator_user_id OR auth.uid() = peer_user_id);
 
+DROP POLICY IF EXISTS "sessions_insert_creator" ON public.transfer_sessions;
 CREATE POLICY "sessions_insert_creator"
     ON public.transfer_sessions FOR INSERT
     WITH CHECK (auth.uid() = creator_user_id);
 
+DROP POLICY IF EXISTS "sessions_update_participant" ON public.transfer_sessions;
 CREATE POLICY "sessions_update_participant"
     ON public.transfer_sessions FOR UPDATE
     USING (auth.uid() = creator_user_id OR auth.uid() = peer_user_id)
     WITH CHECK (auth.uid() = creator_user_id OR auth.uid() = peer_user_id);
 
+DROP POLICY IF EXISTS "sessions_delete_creator" ON public.transfer_sessions;
 CREATE POLICY "sessions_delete_creator"
     ON public.transfer_sessions FOR DELETE
     USING (auth.uid() = creator_user_id);
@@ -148,7 +176,7 @@ CREATE POLICY "sessions_delete_creator"
 -- ----------------------------------------------------------------------------
 -- 4. transfers
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.transfers (
+CREATE TABLE IF NOT EXISTS public.transfers (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id UUID REFERENCES public.transfer_sessions(id) ON DELETE SET NULL,
     sender_user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
@@ -164,7 +192,7 @@ CREATE TABLE public.transfers (
     total_files INTEGER NOT NULL DEFAULT 1 CHECK (total_files >= 1),
     total_bytes BIGINT NOT NULL CHECK (total_bytes >= 0),
     bytes_transferred BIGINT NOT NULL DEFAULT 0 CHECK (bytes_transferred >= 0),
-    chunk_size INTEGER NOT NULL DEFAULT 262144 CHECK (chunk_size BETWEEN 65536 AND 1048576),
+    chunk_size INTEGER NOT NULL DEFAULT 262144 CHECK (chunk_size BETWEEN 16384 AND 1048576),
     file_manifest JSONB NOT NULL DEFAULT '[]'::jsonb,
     cloud_object_key TEXT,
     cloud_upload_id TEXT,
@@ -179,25 +207,29 @@ CREATE TABLE public.transfers (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_transfers_sender ON public.transfers(sender_user_id, created_at DESC);
-CREATE INDEX idx_transfers_receiver ON public.transfers(receiver_user_id, created_at DESC);
-CREATE INDEX idx_transfers_session ON public.transfers(session_id);
-CREATE INDEX idx_transfers_expires ON public.transfers(expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_transfers_sender ON public.transfers(sender_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transfers_receiver ON public.transfers(receiver_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transfers_session ON public.transfers(session_id);
+CREATE INDEX IF NOT EXISTS idx_transfers_expires ON public.transfers(expires_at) WHERE expires_at IS NOT NULL;
 
+DROP TRIGGER IF EXISTS trg_transfers_updated_at ON public.transfers;
 CREATE TRIGGER trg_transfers_updated_at
     BEFORE UPDATE ON public.transfers
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 ALTER TABLE public.transfers ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "transfers_select_participant" ON public.transfers;
 CREATE POLICY "transfers_select_participant"
     ON public.transfers FOR SELECT
     USING (auth.uid() = sender_user_id OR auth.uid() = receiver_user_id);
 
+DROP POLICY IF EXISTS "transfers_insert_sender" ON public.transfers;
 CREATE POLICY "transfers_insert_sender"
     ON public.transfers FOR INSERT
     WITH CHECK (auth.uid() = sender_user_id);
 
+DROP POLICY IF EXISTS "transfers_update_participant" ON public.transfers;
 CREATE POLICY "transfers_update_participant"
     ON public.transfers FOR UPDATE
     USING (auth.uid() = sender_user_id OR auth.uid() = receiver_user_id)
@@ -206,7 +238,7 @@ CREATE POLICY "transfers_update_participant"
 -- ----------------------------------------------------------------------------
 -- 5. transfer_chunks (metadata only; used for resume & multipart tracking)
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.transfer_chunks (
+CREATE TABLE IF NOT EXISTS public.transfer_chunks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     transfer_id UUID NOT NULL REFERENCES public.transfers(id) ON DELETE CASCADE,
     file_id UUID NOT NULL,
@@ -220,11 +252,12 @@ CREATE TABLE public.transfer_chunks (
     UNIQUE (transfer_id, file_id, chunk_index)
 );
 
-CREATE INDEX idx_transfer_chunks_lookup
+CREATE INDEX IF NOT EXISTS idx_transfer_chunks_lookup
     ON public.transfer_chunks(transfer_id, file_id, chunk_index);
 
 ALTER TABLE public.transfer_chunks ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "transfer_chunks_select_participant" ON public.transfer_chunks;
 CREATE POLICY "transfer_chunks_select_participant"
     ON public.transfer_chunks FOR SELECT
     USING (
@@ -235,6 +268,7 @@ CREATE POLICY "transfer_chunks_select_participant"
         )
     );
 
+DROP POLICY IF EXISTS "transfer_chunks_insert_participant" ON public.transfer_chunks;
 CREATE POLICY "transfer_chunks_insert_participant"
     ON public.transfer_chunks FOR INSERT
     WITH CHECK (
@@ -245,6 +279,7 @@ CREATE POLICY "transfer_chunks_insert_participant"
         )
     );
 
+DROP POLICY IF EXISTS "transfer_chunks_update_participant" ON public.transfer_chunks;
 CREATE POLICY "transfer_chunks_update_participant"
     ON public.transfer_chunks FOR UPDATE
     USING (
@@ -258,7 +293,7 @@ CREATE POLICY "transfer_chunks_update_participant"
 -- ----------------------------------------------------------------------------
 -- 6. shared_links (temporary expiring cloud shares)
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.shared_links (
+CREATE TABLE IF NOT EXISTS public.shared_links (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     owner_user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     transfer_id UUID NOT NULL REFERENCES public.transfers(id) ON DELETE CASCADE,
@@ -273,28 +308,33 @@ CREATE TABLE public.shared_links (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_shared_links_owner ON public.shared_links(owner_user_id, created_at DESC);
-CREATE INDEX idx_shared_links_expires ON public.shared_links(expires_at) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_shared_links_owner ON public.shared_links(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shared_links_expires ON public.shared_links(expires_at) WHERE revoked_at IS NULL;
 
+DROP TRIGGER IF EXISTS trg_shared_links_updated_at ON public.shared_links;
 CREATE TRIGGER trg_shared_links_updated_at
     BEFORE UPDATE ON public.shared_links
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 ALTER TABLE public.shared_links ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "shared_links_select_owner" ON public.shared_links;
 CREATE POLICY "shared_links_select_owner"
     ON public.shared_links FOR SELECT
     USING (auth.uid() = owner_user_id);
 
+DROP POLICY IF EXISTS "shared_links_insert_owner" ON public.shared_links;
 CREATE POLICY "shared_links_insert_owner"
     ON public.shared_links FOR INSERT
     WITH CHECK (auth.uid() = owner_user_id);
 
+DROP POLICY IF EXISTS "shared_links_update_owner" ON public.shared_links;
 CREATE POLICY "shared_links_update_owner"
     ON public.shared_links FOR UPDATE
     USING (auth.uid() = owner_user_id)
     WITH CHECK (auth.uid() = owner_user_id);
 
+DROP POLICY IF EXISTS "shared_links_delete_owner" ON public.shared_links;
 CREATE POLICY "shared_links_delete_owner"
     ON public.shared_links FOR DELETE
     USING (auth.uid() = owner_user_id);
@@ -302,7 +342,7 @@ CREATE POLICY "shared_links_delete_owner"
 -- ----------------------------------------------------------------------------
 -- 7. transfer_history (immutable audit summary visible to participants)
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.transfer_history (
+CREATE TABLE IF NOT EXISTS public.transfer_history (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     transfer_id UUID REFERENCES public.transfers(id) ON DELETE SET NULL,
     user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
@@ -319,14 +359,16 @@ CREATE TABLE public.transfer_history (
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_transfer_history_user ON public.transfer_history(user_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transfer_history_user ON public.transfer_history(user_id, recorded_at DESC);
 
 ALTER TABLE public.transfer_history ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "transfer_history_select_own" ON public.transfer_history;
 CREATE POLICY "transfer_history_select_own"
     ON public.transfer_history FOR SELECT
     USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "transfer_history_insert_own" ON public.transfer_history;
 CREATE POLICY "transfer_history_insert_own"
     ON public.transfer_history FOR INSERT
     WITH CHECK (auth.uid() = user_id);
@@ -334,7 +376,7 @@ CREATE POLICY "transfer_history_insert_own"
 -- ----------------------------------------------------------------------------
 -- 8. blocked_devices
 -- ----------------------------------------------------------------------------
-CREATE TABLE public.blocked_devices (
+CREATE TABLE IF NOT EXISTS public.blocked_devices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     blocked_device_id UUID REFERENCES public.devices(id) ON DELETE CASCADE,
@@ -345,10 +387,11 @@ CREATE TABLE public.blocked_devices (
     UNIQUE (user_id, blocked_fingerprint)
 );
 
-CREATE INDEX idx_blocked_devices_user ON public.blocked_devices(user_id);
+CREATE INDEX IF NOT EXISTS idx_blocked_devices_user ON public.blocked_devices(user_id);
 
 ALTER TABLE public.blocked_devices ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "blocked_devices_manage_own" ON public.blocked_devices;
 CREATE POLICY "blocked_devices_manage_own"
     ON public.blocked_devices FOR ALL
     USING (auth.uid() = user_id)

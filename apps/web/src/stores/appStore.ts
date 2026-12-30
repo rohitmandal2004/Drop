@@ -71,6 +71,7 @@ export interface IncomingTransferPrompt {
 export interface ReceivedFileResult {
   fileId: string;
   name: string;
+  relativePath?: string;
   mimeType?: string;
   sizeBytes: number;
   downloadUrl: string;

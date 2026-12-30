@@ -18,7 +18,7 @@ class TransferCreateRequest(BaseModel):
     receiver_device_id: str | None = None
     transport_mode: Literal["p2p", "turn", "cloud"]
     total_bytes: int = Field(ge=0)
-    chunk_size: int = Field(default=262144, ge=65536, le=1048576)
+    chunk_size: int = Field(default=262144, ge=16384, le=1048576)
     files: list[TransferFileItem] = Field(min_length=1, max_length=1000)
     is_e2ee: bool = False
     cloud_consent_granted: bool = False

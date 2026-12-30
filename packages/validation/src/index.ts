@@ -68,6 +68,27 @@ export function sanitizeFilename(rawName: string): string {
   return cleaned || "untitled";
 }
 
+/**
+ * Sanitizes an optional peer-supplied relative folder path (e.g. "Photos/2026/beach.jpg"),
+ * neutralizing path traversal segments ("..", "."), control chars, and Windows reserved names
+ * on every path component while preserving subfolder structure.
+ */
+export function sanitizeRelativePath(rawPath: string): string {
+  const segments = rawPath
+    .split(/[/\\]+/)
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
+    .slice(0, 16)
+    .map((seg) => sanitizeFilename(seg))
+    .filter((seg) => seg.length > 0);
+
+  if (segments.length === 0) {
+    return "untitled";
+  }
+
+  return segments.join("/");
+}
+
 export function normalizePairingCode(raw: string): string {
   return raw.toUpperCase().replace(/[\s-]+/g, "");
 }
@@ -126,6 +147,7 @@ export const fileMetadataSchema = z.object({
   fileId: uuidSchema,
   fileIndex: z.number().int().min(0),
   name: z.string().min(1).max(1024),
+  relativePath: z.string().min(1).max(1024).optional(),
   mimeType: z.string().trim().min(1).max(255).default("application/octet-stream"),
   sizeBytes: z.number().int().min(0).max(MAX_SINGLE_FILE_BYTES),
   totalChunks: z.number().int().min(0),

@@ -125,6 +125,21 @@ export class SenderChunkWindow {
     this.nextChunkToSend = 0;
   }
 
+  /**
+   * Returns in-flight chunks that have gone unacknowledged for at least `timeoutMs`
+   * and updates their `sentAtMs` timestamp so they are retransmitted cleanly.
+   */
+  getTimedOutChunks(nowMs = Date.now(), timeoutMs = 4000): SenderWindowEntry[] {
+    const timedOut: SenderWindowEntry[] = [];
+    for (const entry of this.inFlight.values()) {
+      if (nowMs - entry.sentAtMs >= timeoutMs) {
+        entry.sentAtMs = nowMs;
+        timedOut.push(entry);
+      }
+    }
+    return timedOut;
+  }
+
   get inFlightCount(): number {
     return this.inFlight.size;
   }

@@ -11,11 +11,36 @@ interface WebkitEntryLike {
   };
 }
 
-async function readEntryFiles(entry: WebkitEntryLike): Promise<File[]> {
+const DROPPED_RELATIVE_PATHS = new WeakMap<File, string>();
+
+/**
+ * Returns a file's relative folder path (e.g. "Photos/2026/beach.jpg") if it came from
+ * either a dropped folder or a `<input webkitdirectory>` folder picker.
+ */
+export function getFileRelativePath(file: File): string | undefined {
+  const fromDrop = DROPPED_RELATIVE_PATHS.get(file);
+  if (fromDrop && fromDrop.includes("/")) {
+    return fromDrop;
+  }
+  const fromPicker = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+  if (fromPicker && fromPicker.includes("/")) {
+    return fromPicker;
+  }
+  return undefined;
+}
+
+async function readEntryFiles(entry: WebkitEntryLike, parentPath = ""): Promise<File[]> {
+  const currentPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+
   if (entry.isFile && entry.file) {
     return new Promise<File[]>((resolve) => {
       entry.file!(
-        (file) => resolve([file]),
+        (file) => {
+          if (currentPath.includes("/")) {
+            DROPPED_RELATIVE_PATHS.set(file, currentPath);
+          }
+          resolve([file]);
+        },
         () => resolve([])
       );
     });
@@ -39,7 +64,9 @@ async function readEntryFiles(entry: WebkitEntryLike): Promise<File[]> {
       allEntries.push(...batch);
     }
 
-    const nested = await Promise.all(allEntries.map((child) => readEntryFiles(child)));
+    const nested = await Promise.all(
+      allEntries.map((child) => readEntryFiles(child, currentPath))
+    );
     return nested.flat();
   }
 
@@ -47,7 +74,8 @@ async function readEntryFiles(entry: WebkitEntryLike): Promise<File[]> {
 }
 
 /**
- * Recursively extracts all dropped files, including files inside dropped folders.
+ * Recursively extracts all dropped files, including files inside dropped folders,
+ * preserving each file's relative folder path for subfolder reconstruction.
  */
 export async function extractFilesFromDataTransfer(dt: DataTransfer | null): Promise<File[]> {
   if (!dt) return [];

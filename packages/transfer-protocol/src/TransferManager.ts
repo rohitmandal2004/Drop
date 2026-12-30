@@ -155,7 +155,12 @@ export class TransferManager {
     channel: DataChannelLike;
     transportMode?: Extract<TransportMode, "p2p" | "turn">;
     onApproveTransfer: (transferId: string, totalFiles: number, totalBytes: number) => Promise<boolean>;
-    createFileSink: (meta: { fileId: string; name: string; sizeBytes: number }) => Promise<ChunkSink>;
+    createFileSink: (meta: {
+      fileId: string;
+      name: string;
+      relativePath?: string;
+      sizeBytes: number;
+    }) => Promise<ChunkSink>;
   }): WebRTCTransport {
     const mode = params.transportMode ?? "p2p";
     let currentTransferId = "";
@@ -210,6 +215,7 @@ export class TransferManager {
           return params.createFileSink({
             fileId: meta.fileId,
             name: meta.name,
+            ...(meta.relativePath ? { relativePath: meta.relativePath } : {}),
             sizeBytes: meta.sizeBytes,
           });
         },

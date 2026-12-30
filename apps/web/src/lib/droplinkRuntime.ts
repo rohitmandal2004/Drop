@@ -26,6 +26,7 @@ import {
   safeRandomUUID,
   setSavedDeviceName,
 } from "./deviceIdentity";
+import { getFileRelativePath } from "./droppedFiles";
 import { clearAllOpfsTempFiles, createIncomingFileSink } from "./fileSink";
 import { discoverPublicIpv4Hint } from "./networkHint";
 import { RelayDataChannel } from "./relayDataChannel";
@@ -1319,11 +1320,12 @@ class DropLinkRuntime {
           });
         });
       },
-      createFileSink: async ({ fileId, name, sizeBytes }): Promise<ChunkSink> => {
+      createFileSink: async ({ fileId, name, relativePath, sizeBytes }): Promise<ChunkSink> => {
         const inferredMime = inferMimeType(name);
         return createIncomingFileSink({
           fileId,
           name,
+          ...(relativePath ? { relativePath } : {}),
           mimeType: inferredMime,
           preferredSaveHandle: this.preferredSaveHandle,
           onFinalized: (result, verified) => {
@@ -1339,7 +1341,8 @@ class DropLinkRuntime {
 
             store.addReceivedFile({
               fileId,
-              name,
+              name: result.savedName ?? name,
+              ...(relativePath ? { relativePath } : {}),
               mimeType: inferredMime,
               sizeBytes,
               downloadUrl: result.downloadUrl,
@@ -1435,16 +1438,20 @@ class DropLinkRuntime {
   ): Promise<void> {
     const slot = this.ensureRelayChannel(target.sessionId, target.peer.deviceId);
 
-    const sources: ChunkSource[] = files.map((file) => ({
-      fileId: safeRandomUUID(),
-      name: file.name,
-      mimeType: file.type || inferMimeType(file.name),
-      sizeBytes: file.size,
-      readSlice: async (offset, length) => {
-        const buf = await file.slice(offset, offset + length).arrayBuffer();
-        return new Uint8Array(buf);
-      },
-    }));
+    const sources: ChunkSource[] = files.map((file) => {
+      const relPath = getFileRelativePath(file);
+      return {
+        fileId: safeRandomUUID(),
+        name: file.name,
+        ...(relPath ? { relativePath: relPath } : {}),
+        mimeType: file.type || inferMimeType(file.name),
+        sizeBytes: file.size,
+        readSlice: async (offset, length) => {
+          const buf = await file.slice(offset, offset + length).arrayBuffer();
+          return new Uint8Array(buf);
+        },
+      };
+    });
 
     if ((!slot.dataChannel || slot.dataChannel.readyState !== "open") && slot.rtcOpenPromise) {
       await slot.rtcOpenPromise.catch(() => {});

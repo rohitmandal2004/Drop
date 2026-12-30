@@ -2,6 +2,7 @@ import {
   expectedTotalChunks,
   fileMetadataSchema,
   sanitizeFilename,
+  sanitizeRelativePath,
   transferInitSchema,
 } from "@droplink/validation";
 import { ReceiverChunkTracker, SenderChunkWindow } from "./ChunkManager.js";
@@ -41,6 +42,7 @@ export interface DataChannelLike {
 export interface ChunkSource {
   readonly fileId: string;
   readonly name: string;
+  readonly relativePath?: string | undefined;
   readonly mimeType: string;
   readonly sizeBytes: number;
   readSlice(offset: number, length: number): Promise<Uint8Array>;
@@ -213,6 +215,9 @@ export class WebRTCTransport {
       const file = params.files[fileIdx]!;
       const totalChunks = expectedTotalChunks(file.sizeBytes, params.chunkSize);
 
+      const safeRelPath = file.relativePath
+        ? sanitizeRelativePath(file.relativePath)
+        : undefined;
       const metaMsg: FileMetadataMessage = {
         version: PROTOCOL_VERSION,
         type: "file_metadata",
@@ -220,6 +225,7 @@ export class WebRTCTransport {
         fileId: file.fileId,
         fileIndex: fileIdx,
         name: sanitizeFilename(file.name),
+        ...(safeRelPath && safeRelPath.includes("/") ? { relativePath: safeRelPath } : {}),
         mimeType: file.mimeType || "application/octet-stream",
         sizeBytes: file.sizeBytes,
         totalChunks,
@@ -289,6 +295,22 @@ export class WebRTCTransport {
         }
 
         if (!window.isComplete) {
+          // Retransmit any unacknowledged in-flight chunks that timed out (e.g. dropped WS relay frame)
+          if (this.channel.bufferedAmount <= window.maxInFlight * window.chunkSize) {
+            const retries = window.getTimedOutChunks(Date.now(), 4000);
+            for (const retry of retries) {
+              if (this.cancelled) throw new Error("Transfer cancelled");
+              const bytes = await file.readSlice(retry.byteOffset, retry.length);
+              const frame = encodeChunkFrame({
+                transferId: params.transferId,
+                fileId: file.fileId,
+                chunkIndex: retry.chunkIndex,
+                byteOffset: retry.byteOffset,
+                data: bytes,
+              });
+              this.channel.send(frame);
+            }
+          }
           await this.waitForAckOrBufferDrain(file.fileId, window);
         }
       }
@@ -419,6 +441,7 @@ export class WebRTCTransport {
         const safeMeta: FileMetadataMessage = {
           ...msg,
           name: sanitizeFilename(msg.name),
+          ...(msg.relativePath ? { relativePath: sanitizeRelativePath(msg.relativePath) } : {}),
         };
         if (
           safeMeta.totalChunks !==

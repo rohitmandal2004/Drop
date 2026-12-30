@@ -634,6 +634,35 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   };
 
+  const shareableReceivedFiles = useMemo(
+    () =>
+      receivedFiles
+        .map((f) => f.file)
+        .filter((f): f is File => Boolean(f)),
+    [receivedFiles]
+  );
+
+  const canShareAllReceived = useMemo(() => {
+    if (!canNativeShare || shareableReceivedFiles.length < 2) return false;
+    try {
+      return navigator.canShare({ files: shareableReceivedFiles });
+    } catch {
+      return false;
+    }
+  }, [canNativeShare, shareableReceivedFiles]);
+
+  const handleShareAllReceived = async () => {
+    if (shareableReceivedFiles.length === 0) return;
+    try {
+      await navigator.share({
+        files: shareableReceivedFiles,
+        title: `${shareableReceivedFiles.length} DropLink files`,
+      });
+    } catch {
+      // User dismissed native share sheet
+    }
+  };
+
   const handleSaveAllReceived = () => {
     const downloadable = receivedFiles.filter((f) => Boolean(f.downloadUrl));
     // Stagger programmatic clicks so Safari (macOS/iOS) and Chrome don't block multi-file downloads
@@ -1751,6 +1780,16 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         <div className="flex items-center gap-2 flex-wrap">
                           {downloadableReceivedCount > 1 && (
                             <>
+                              {canShareAllReceived && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleShareAllReceived()}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                                >
+                                  <Share2 className="w-3 h-3 text-[#B8F36B]" />
+                                  <span>Share All</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={zipping}
@@ -1815,7 +1854,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                   </div>
                                 )}
                                 <div className="min-w-0 flex-1">
-                                  <p className="text-xs font-medium truncate">{file.name}</p>
+                                  <p className="text-xs font-medium truncate">
+                                    {file.relativePath && file.relativePath !== file.name
+                                      ? file.relativePath
+                                      : file.name}
+                                  </p>
                                   <p
                                     className={`text-[11px] font-mono flex items-center gap-1 mt-0.5 tabular-nums ${
                                       file.verified ? "text-[#75D69A]" : "text-[#FF7474]"
@@ -2555,6 +2598,16 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                       <div className="flex items-center gap-2 flex-wrap">
                         {downloadableReceivedCount > 1 && (
                           <>
+                            {canShareAllReceived && (
+                              <button
+                                type="button"
+                                onClick={() => void handleShareAllReceived()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                              >
+                                <Share2 className="w-3 h-3 text-[#B8F36B]" />
+                                <span>Share All</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={zipping}
@@ -2608,7 +2661,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                 </div>
                               )}
                               <div className="min-w-0">
-                                <p className="text-xs font-medium truncate">{file.name}</p>
+                                <p className="text-xs font-medium truncate">
+                                  {file.relativePath && file.relativePath !== file.name
+                                    ? file.relativePath
+                                    : file.name}
+                                </p>
                                 <p
                                   className={`text-[11px] font-mono flex items-center gap-1 mt-0.5 tabular-nums ${
                                     file.verified ? "text-[#75D69A]" : "text-[#FF7474]"

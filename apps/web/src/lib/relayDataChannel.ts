@@ -19,10 +19,16 @@ function base64ToUint8(b64: string): Uint8Array {
   return out;
 }
 
+// Stay safely below backend WS_RELAY_RATE_LIMIT_MAX_MSGS (4000 / 10s) even with concurrent ACKs
+const MAX_FRAMES_PER_WINDOW = 1600;
+const RATE_WINDOW_MS = 10_000;
+const VIRTUAL_BACKPRESSURE_BYTES = 16 * 1024 * 1024;
+
 /**
  * Ephemeral direct-relay DataChannel adapter over the signaling WebSocket.
  * Used automatically when WebRTC direct P2P / TURN is blocked by NAT/router firewalls,
  * avoiding any cloud upload or server disk storage.
+ * Exposes real WebSocket socket backpressure + rate-limit pacing to prevent dropped chunks.
  */
 export class RelayDataChannel implements DataChannelLike {
   readonly sessionId: string;
@@ -30,6 +36,8 @@ export class RelayDataChannel implements DataChannelLike {
   private readonly signaling: SignalingClient;
   private unsub: (() => void) | null = null;
   private closed = false;
+  private readonly sentTimestamps: number[] = [];
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
 
   bufferedAmountLowThreshold = 0;
   binaryType = "arraybuffer";
@@ -73,14 +81,44 @@ export class RelayDataChannel implements DataChannelLike {
     return this.signaling.isConnected ? "open" : "connecting";
   }
 
+  private pruneWindow(now: number): void {
+    const cutoff = now - RATE_WINDOW_MS;
+    while (this.sentTimestamps.length > 0 && this.sentTimestamps[0]! <= cutoff) {
+      this.sentTimestamps.shift();
+    }
+  }
+
+  private scheduleDrainCheck(): void {
+    if (this.drainTimer || this.closed) return;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = null;
+      if (this.closed) return;
+      if (this.bufferedAmount <= this.bufferedAmountLowThreshold) {
+        this.onbufferedamountlow?.({});
+      } else {
+        this.scheduleDrainCheck();
+      }
+    }, 30);
+  }
+
   get bufferedAmount(): number {
-    return 0;
+    const now = Date.now();
+    this.pruneWindow(now);
+    const socketBuffered = this.signaling.bufferedAmount;
+    if (this.sentTimestamps.length >= MAX_FRAMES_PER_WINDOW) {
+      return Math.max(socketBuffered, VIRTUAL_BACKPRESSURE_BYTES);
+    }
+    return socketBuffered;
   }
 
   send(data: ArrayBuffer | Uint8Array): void {
     if (this.closed) {
       throw new Error("Relay channel is closed");
     }
+    const now = Date.now();
+    this.pruneWindow(now);
+    this.sentTimestamps.push(now);
+
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     this.signaling.send({
       type: "transfer_control",
@@ -91,6 +129,10 @@ export class RelayDataChannel implements DataChannelLike {
         b64: uint8ToBase64(bytes),
       },
     });
+
+    if (this.bufferedAmount > this.bufferedAmountLowThreshold) {
+      this.scheduleDrainCheck();
+    }
   }
 
   sendText(text: string): void {
@@ -111,6 +153,11 @@ export class RelayDataChannel implements DataChannelLike {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.drainTimer) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
+    this.sentTimestamps.length = 0;
     this.unsub?.();
     this.unsub = null;
     this.onclose?.({});
