@@ -316,6 +316,11 @@ class RedisStore:
                 "name": m["name"],
                 "platform": m["platform"],
                 "online": bool(m.get("online", True)),
+                **(
+                    {"discoverySource": m["discoverySource"]}
+                    if m.get("discoverySource")
+                    else {}
+                ),
             }
             for m in capped
         ]
@@ -374,47 +379,74 @@ class RedisStore:
     ) -> list[dict[str, Any]]:
         return await self.join_network_room(room, device_info)
 
+    @staticmethod
+    def _room_discovery_source(room: str) -> str:
+        if room.startswith("pair:"):
+            return "paired"
+        if room.startswith("pub:"):
+            return "room"
+        return "lan"
+
+    @staticmethod
+    def _merge_source_priority(prev_source: str | None, next_source: str) -> str:
+        rank = {"lan": 1, "room": 2, "paired": 3}
+        if prev_source is None:
+            return next_source
+        return next_source if rank.get(next_source, 0) > rank.get(prev_source, 0) else prev_source
+
     async def get_device_nearby_members(
         self, device_id: str, fallback_members: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         now_epoch = time.time()
         if self._redis is not None:
             rooms = list(await self._redis.smembers(f"room:device_rooms:{device_id}"))
-            if len(rooms) <= 1:
+            if not rooms:
                 return [m for m in fallback_members if str(m["deviceId"]) != device_id]
             pipe = self._redis.pipeline()
             for r in rooms:
                 pipe.hgetall(f"room:members:{r}")
             maps = await pipe.execute()
             merged: dict[str, dict[str, Any]] = {}
-            for raw_map in maps:
+            for r, raw_map in zip(rooms, maps):
+                source = self._room_discovery_source(r)
                 for raw in (raw_map or {}).values():
                     entry = json.loads(raw)
                     did = str(entry.get("deviceId"))
                     if did == device_id:
                         continue
                     prev = merged.get(did)
+                    best_source = self._merge_source_priority(
+                        prev.get("discoverySource") if prev else None, source
+                    )
                     if prev is None or float(entry.get("updatedAt") or 0.0) > float(
                         prev.get("updatedAt") or 0.0
                     ):
-                        merged[did] = entry
+                        merged[did] = {**entry, "discoverySource": best_source}
+                    else:
+                        prev["discoverySource"] = best_source
             cleaned, _ = self._filter_and_cap_room_members(list(merged.values()), now_epoch)
             return cleaned
 
         async with self._lock:
-            rooms = self._mem_device_rooms.get(device_id)
-            if not rooms or len(rooms) <= 1:
+            rooms = list(self._mem_device_rooms.get(device_id) or [])
+            if not rooms:
                 return [m for m in fallback_members if str(m["deviceId"]) != device_id]
             merged = {}
             for r in rooms:
+                source = self._room_discovery_source(r)
                 for did, entry in (self._mem_rooms.get(r) or {}).items():
                     if did == device_id:
                         continue
                     prev = merged.get(did)
+                    best_source = self._merge_source_priority(
+                        prev.get("discoverySource") if prev else None, source
+                    )
                     if prev is None or float(entry.get("updatedAt") or 0.0) > float(
                         prev.get("updatedAt") or 0.0
                     ):
-                        merged[did] = entry
+                        merged[did] = {**entry, "discoverySource": best_source}
+                    else:
+                        prev["discoverySource"] = best_source
             cleaned, _ = self._filter_and_cap_room_members(list(merged.values()), now_epoch)
             return cleaned
 

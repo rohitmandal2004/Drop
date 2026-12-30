@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import re
 import socket
 import time
 import uuid
@@ -83,6 +84,25 @@ def _compute_network_rooms(websocket: WebSocket) -> list[str]:
 
 def _compute_network_room(websocket: WebSocket) -> str:
     return _compute_network_rooms(websocket)[0]
+
+
+PUBLIC_ROOM_RE = re.compile(r"^[A-Z0-9_-]{3,16}$")
+PAIR_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,96}$")
+MAX_PAIR_ROOMS_PER_DEVICE = 20
+
+
+def _validate_public_room_code(raw_code: str) -> str | None:
+    cleaned = raw_code.strip().upper().replace(" ", "")
+    if not PUBLIC_ROOM_RE.match(cleaned):
+        return None
+    return f"pub:{cleaned}"
+
+
+def _validate_pair_key(raw_key: str) -> str | None:
+    cleaned = raw_key.strip()
+    if not PAIR_KEY_RE.match(cleaned):
+        return None
+    return f"pair:{cleaned}"
 
 
 def _validate_public_ipv4_hint(raw_ip: str) -> str | None:
@@ -180,6 +200,67 @@ async def _relay_to_peer(
             rooms.append(hint_room)
             members = await redis_store.join_network_room(hint_room, room_member_info)
             await _broadcast_nearby(redis_store, members)
+        return
+
+    if msg_type == "join_public_room":
+        payload = msg.get("payload") or {}
+        pub_room = _validate_public_room_code(str(payload.get("roomCode") or ""))
+        if not pub_room:
+            return
+        # Leave any previous public room so each device belongs to one active public room at a time
+        prev_pub_rooms = [r for r in rooms if r.startswith("pub:") and r != pub_room]
+        for old_r in prev_pub_rooms:
+            rooms.remove(old_r)
+            remaining = await redis_store.leave_network_room(old_r, device_id)
+            await _broadcast_nearby(redis_store, remaining)
+        if pub_room not in rooms:
+            rooms.append(pub_room)
+        members = await redis_store.join_network_room(pub_room, room_member_info)
+        await _broadcast_nearby(redis_store, members)
+        return
+
+    if msg_type == "leave_public_room":
+        payload = msg.get("payload") or {}
+        raw_code = str(payload.get("roomCode") or "")
+        target_pub = _validate_public_room_code(raw_code) if raw_code else None
+        to_leave = [
+            r
+            for r in rooms
+            if r.startswith("pub:") and (target_pub is None or r == target_pub)
+        ]
+        for old_r in to_leave:
+            rooms.remove(old_r)
+            remaining = await redis_store.leave_network_room(old_r, device_id)
+            await _broadcast_nearby(redis_store, remaining)
+        # Refresh the leaving device's own nearby list immediately
+        await _broadcast_nearby(redis_store, [room_member_info])
+        return
+
+    if msg_type == "join_pair_rooms":
+        payload = msg.get("payload") or {}
+        raw_keys = payload.get("pairKeys")
+        if not isinstance(raw_keys, list):
+            return
+        joined_any: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        current_pair_count = sum(1 for r in rooms if r.startswith("pair:"))
+        for item in raw_keys[:MAX_PAIR_ROOMS_PER_DEVICE]:
+            pair_room = _validate_pair_key(str(item or ""))
+            if not pair_room:
+                continue
+            if pair_room not in rooms:
+                if current_pair_count >= MAX_PAIR_ROOMS_PER_DEVICE:
+                    break
+                rooms.append(pair_room)
+                current_pair_count += 1
+            members = await redis_store.join_network_room(pair_room, room_member_info)
+            for m in members:
+                mid = str(m["deviceId"])
+                if mid not in seen_ids:
+                    seen_ids.add(mid)
+                    joined_any.append(m)
+        if joined_any:
+            await _broadcast_nearby(redis_store, joined_any)
         return
 
     if msg_type == "device_rename":

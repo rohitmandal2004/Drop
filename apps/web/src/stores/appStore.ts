@@ -9,6 +9,13 @@ import type {
   TransportMode,
 } from "@droplink/shared-types";
 import { DEFAULT_CHUNK_SIZE, DEFAULT_MAX_IN_FLIGHT } from "@droplink/transfer-protocol";
+import { loadRememberedDevices, type RememberedDevice } from "../lib/rememberedDevices";
+
+export interface ToastNotice {
+  id: string;
+  kind: "info" | "success" | "error";
+  message: string;
+}
 
 export interface PairedPeerInfo {
   deviceId: string;
@@ -89,6 +96,9 @@ interface AppState {
   connectedPeers: ConnectedPeerEntry[];
   selectedPeerSessionId: string | null;
   sendToAllPeers: boolean;
+  publicRoomCode: string | null;
+  rememberedDevices: RememberedDevice[];
+  toasts: ToastNotice[];
   wsConnected: boolean;
   serverWaking: boolean;
   connectionError: string | null;
@@ -130,6 +140,10 @@ interface AppState {
   setSendToAllPeers: (enabled: boolean) => void;
   removeConnectedPeer: (sessionId: string) => void;
   clearConnectedPeers: () => void;
+  setPublicRoomCode: (code: string | null) => void;
+  setRememberedDevices: (devices: RememberedDevice[]) => void;
+  pushToast: (message: string, kind?: "info" | "success" | "error") => void;
+  dismissToast: (id: string) => void;
   setWsConnected: (connected: boolean) => void;
   setServerWaking: (waking: boolean) => void;
   setConnectionError: (error: string | null) => void;
@@ -207,6 +221,9 @@ export const useAppStore = create<AppState>((set) => ({
   connectedPeers: [],
   selectedPeerSessionId: null,
   sendToAllPeers: false,
+  publicRoomCode: null,
+  rememberedDevices: loadRememberedDevices(),
+  toasts: [],
   wsConnected: false,
   serverWaking: false,
   connectionError: null,
@@ -364,6 +381,25 @@ export const useAppStore = create<AppState>((set) => ({
       pairedPeer: null,
       connectionTransport: null,
       isRelayFallback: false,
+    })),
+  setPublicRoomCode: (publicRoomCode) => set({ publicRoomCode }),
+  setRememberedDevices: (rememberedDevices) => set({ rememberedDevices }),
+  pushToast: (message, kind = "info") => {
+    const id = crypto.randomUUID();
+    set((state) => ({
+      toasts: [...state.toasts.slice(-3), { id, kind, message }],
+    }));
+    if (typeof window !== "undefined") {
+      window.setTimeout(() => {
+        set((state) => ({
+          toasts: state.toasts.filter((t) => t.id !== id),
+        }));
+      }, 3600);
+    }
+  },
+  dismissToast: (id) =>
+    set((state) => ({
+      toasts: state.toasts.filter((t) => t.id !== id),
     })),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   setServerWaking: (serverWaking) => set({ serverWaking }),

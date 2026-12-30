@@ -135,3 +135,75 @@ async def test_cleanup_worker_deletes_expired_cloud_objects_and_shares(
     assert summary["expired_shares"] == 1
     assert summary["deleted_cloud_objects"] == 1
     assert storage.deleted == ["transfers/u1/tr-expired/old.bin"]
+
+
+def test_public_room_and_persistent_pair_room_cross_network_discovery(client: TestClient) -> None:
+    alice_token = make_jwt("alice-room")
+    bob_token = make_jwt("bob-room")
+    alice_headers = {"Authorization": f"Bearer {alice_token}"}
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+    alice_dev = client.post(
+        "/api/v1/devices/register",
+        headers=alice_headers,
+        json={"name": "Alice Mac", "platform": "web", "device_fingerprint": "fp-room-alice-123456"},
+    ).json()["id"]
+    bob_dev = client.post(
+        "/api/v1/devices/register",
+        headers=bob_headers,
+        json={"name": "Bob 5G", "platform": "android", "device_fingerprint": "fp-room-bob-12345678"},
+    ).json()["id"]
+
+    # Simulate two completely different public IPs (different networks)
+    with (
+        client.websocket_connect(
+            f"/ws/signaling?token={alice_token}&device_id={alice_dev}",
+            headers={"X-Forwarded-For": "203.0.113.10"},
+        ) as ws_a,
+        client.websocket_connect(
+            f"/ws/signaling?token={bob_token}&device_id={bob_dev}",
+            headers={"X-Forwarded-For": "198.51.100.42"},
+        ) as ws_b,
+    ):
+        init_a = ws_a.receive_json()
+        init_b = ws_b.receive_json()
+        assert init_a["payload"]["devices"] == []
+        assert init_b["payload"]["devices"] == []
+
+        # Both join Public Room "K7M4P" -> discover each other with discoverySource="room"
+        ws_a.send_json({"type": "join_public_room", "payload": {"roomCode": "K7M4P"}})
+        ws_a.receive_json()
+        ws_b.send_json({"type": "join_public_room", "payload": {"roomCode": "k7m4p"}})
+        msg_a = ws_a.receive_json()
+        msg_b = ws_b.receive_json()
+        assert any(
+            d["deviceId"] == bob_dev and d.get("discoverySource") == "room"
+            for d in msg_a["payload"]["devices"]
+        )
+        assert any(
+            d["deviceId"] == alice_dev and d.get("discoverySource") == "room"
+            for d in msg_b["payload"]["devices"]
+        )
+
+        # Bob leaves the Public Room -> no longer sees Alice
+        ws_b.send_json({"type": "leave_public_room", "payload": {"roomCode": "K7M4P"}})
+        after_leave_a = ws_a.receive_json()
+        after_leave_b = ws_b.receive_json()
+        assert after_leave_a["payload"]["devices"] == []
+        assert after_leave_b["payload"]["devices"] == []
+
+        # Both join a persistent remembered pair key -> discover each other with discoverySource="paired"
+        pair_key = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        ws_a.send_json({"type": "join_pair_rooms", "payload": {"pairKeys": [pair_key]}})
+        ws_a.receive_json()
+        ws_b.send_json({"type": "join_pair_rooms", "payload": {"pairKeys": [pair_key]}})
+        paired_a = ws_a.receive_json()
+        paired_b = ws_b.receive_json()
+        assert any(
+            d["deviceId"] == bob_dev and d.get("discoverySource") == "paired"
+            for d in paired_a["payload"]["devices"]
+        )
+        assert any(
+            d["deviceId"] == alice_dev and d.get("discoverySource") == "paired"
+            for d in paired_b["payload"]["devices"]
+        )

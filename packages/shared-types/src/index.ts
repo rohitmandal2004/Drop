@@ -166,6 +166,9 @@ export type SignalingMessageType =
   | "heartbeat_ack"
   | "device_rename"
   | "room_hint"
+  | "join_public_room"
+  | "leave_public_room"
+  | "join_pair_rooms"
   | "error";
 
 export interface NearbyDevice {
@@ -173,6 +176,7 @@ export interface NearbyDevice {
   name: string;
   platform: DevicePlatform;
   online: boolean;
+  discoverySource?: "lan" | "room" | "paired" | undefined;
 }
 
 export interface SignalingEnvelope<TPayload = Record<string, unknown>> {

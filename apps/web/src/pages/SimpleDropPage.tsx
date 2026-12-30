@@ -28,6 +28,7 @@ import {
   FileVideo,
   FolderOpen,
   FolderUp,
+  Globe,
   Laptop,
   Link2,
   Loader2,
@@ -56,6 +57,7 @@ import { TransferCard } from "../components/TransferCard";
 import { extractFilesFromDataTransfer } from "../lib/droppedFiles";
 import { apiClient, droplinkRuntime, PUBLIC_APP_URL } from "../lib/droplinkRuntime";
 import { consumeSharedIntake, usePwaInstall } from "../lib/pwa";
+import { generatePublicRoomCode } from "../lib/rememberedDevices";
 import { createZipBlobFromUrls } from "../lib/zipBuilder";
 import { useAppStore, type ReceivedFileResult } from "../stores/appStore";
 
@@ -141,6 +143,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     connectedPeers,
     selectedPeerSessionId,
     sendToAllPeers,
+    publicRoomCode,
+    rememberedDevices,
+    toasts,
     wsConnected,
     serverWaking,
     connectionError,
@@ -159,6 +164,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     setQrInviteSession,
     selectConnectedPeer,
     setSendToAllPeers,
+    pushToast,
+    dismissToast,
     setAutoAcceptIncoming,
     setSoundEnabled,
     clearBeamMessages,
@@ -178,6 +185,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [autoAcceptPromptChoice, setAutoAcceptPromptChoice] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [addDeviceModalOpen, setAddDeviceModalOpen] = useState(false);
+  const [publicRoomModalOpen, setPublicRoomModalOpen] = useState(false);
+  const [roomCodeDraft, setRoomCodeDraft] = useState("");
+  const [copiedRoomLink, setCopiedRoomLink] = useState(false);
+  const [dropTargetDeviceId, setDropTargetDeviceId] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -339,10 +350,21 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   }, []);
 
-  // If opened by scanning a QR code with the phone's native Camera (`?pair=...`), auto-join
+  // If opened via QR (`?pair=...`) or Public Room invite link (`?room=...`), auto-join
   useEffect(() => {
     if (!currentDevice || !wsConnected || autoJoinedRef.current) return;
     const params = new URLSearchParams(window.location.search);
+    const room = params.get("room");
+    if (room) {
+      autoJoinedRef.current = true;
+      window.history.replaceState({}, "", window.location.pathname);
+      try {
+        droplinkRuntime.joinPublicRoom(room);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Invalid room code");
+      }
+      return;
+    }
     const token = params.get("pair") ?? params.get("t");
     if (!token) return;
     autoJoinedRef.current = true;
@@ -351,6 +373,60 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       setError(err instanceof Error ? err.message : "Failed to join QR session");
     });
   }, [currentDevice, wsConnected]);
+
+  const handleDropOnDevice = useCallback(
+    (deviceId: string, deviceName: string, e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragCounterRef.current = 0;
+      setWindowDragging(false);
+      setDragging(false);
+      setDropTargetDeviceId(null);
+      setError(null);
+      void extractFilesFromDataTransfer(e.dataTransfer).then(async (files) => {
+        if (files.length === 0) return;
+        pushToast(
+          `Sending ${files.length} ${files.length === 1 ? "file" : "files"} to ${deviceName}...`,
+          "info"
+        );
+        try {
+          await droplinkRuntime.sendFilesDirectlyToNearbyDevice(deviceId, files);
+          pushToast(`Sent to ${deviceName}`, "success");
+        } catch (err) {
+          setError(err instanceof Error ? err.message : `Failed to send to ${deviceName}`);
+        }
+      });
+    },
+    [pushToast]
+  );
+
+  const handleCreateInstantRoom = () => {
+    setError(null);
+    const code = generatePublicRoomCode();
+    try {
+      const joined = droplinkRuntime.joinPublicRoom(code);
+      const url = `${appOrigin}/?room=${encodeURIComponent(joined)}`;
+      void navigator.clipboard?.writeText(url);
+      setCopiedRoomLink(true);
+      setTimeout(() => setCopiedRoomLink(false), 1800);
+      pushToast(`Room ${joined} created · invite link copied`, "success");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to create public room");
+    }
+  };
+
+  const handleJoinRoomSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!roomCodeDraft.trim()) return;
+    setError(null);
+    try {
+      droplinkRuntime.joinPublicRoom(roomCodeDraft);
+      setRoomCodeDraft("");
+      setPublicRoomModalOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Invalid room code");
+    }
+  };
 
   const handleSendFiles = useCallback(
     async (files: File[]) => {
@@ -434,7 +510,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (addDeviceModalOpen) {
+      if (publicRoomModalOpen) {
+        setPublicRoomModalOpen(false);
+      } else if (addDeviceModalOpen) {
         setAddDeviceModalOpen(false);
       } else if (pendingTransferPrompt) {
         pendingTransferPrompt.resolve(false);
@@ -450,6 +528,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    publicRoomModalOpen,
     addDeviceModalOpen,
     pendingTransferPrompt,
     pendingPairingPrompt,
@@ -627,6 +706,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const qrUrl = qrSourceSession?.qrToken
     ? `${appOrigin}/?pair=${encodeURIComponent(qrSourceSession.qrToken)}`
     : "";
+  const publicRoomUrl = publicRoomCode
+    ? `${appOrigin}/?room=${encodeURIComponent(publicRoomCode)}`
+    : "";
 
   const transferList = useMemo(() => Object.values(activeTransfers), [activeTransfers]);
   const chronologicalBeamMessages = useMemo(
@@ -686,6 +768,30 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 text-xs shrink-0">
+            <button
+              type="button"
+              onClick={() => setPublicRoomModalOpen(true)}
+              title={
+                publicRoomCode
+                  ? `Active Public Room ${publicRoomCode} — click to share or leave`
+                  : "Join or create a Public Room to share across different networks"
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                publicRoomCode
+                  ? "bg-[#B8F36B]/15 border-[#B8F36B]/50 text-[#B8F36B]"
+                  : "bg-[#202520] border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B]"
+              }`}
+            >
+              <Globe className="w-3 h-3 shrink-0" />
+              {publicRoomCode ? (
+                <span className="font-mono">{publicRoomCode}</span>
+              ) : (
+                <span>
+                  <span className="hidden sm:inline">Public </span>Room
+                </span>
+              )}
+            </button>
+
             {!isStandalone && (
               <button
                 type="button"
@@ -1016,11 +1122,27 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                       {connectedPeers.map((entry) => {
                         const isSelected =
                           !sendToAllPeers && entry.sessionId === selectedPeerSessionId;
+                        const isDropTarget = dropTargetDeviceId === entry.peer.deviceId;
                         return (
                           <div
                             key={entry.sessionId}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setDropTargetDeviceId(entry.peer.deviceId);
+                            }}
+                            onDragLeave={() => {
+                              if (dropTargetDeviceId === entry.peer.deviceId) {
+                                setDropTargetDeviceId(null);
+                              }
+                            }}
+                            onDrop={(e) =>
+                              handleDropOnDevice(entry.peer.deviceId, entry.peer.name, e)
+                            }
                             className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
-                              sendToAllPeers || isSelected
+                              isDropTarget
+                                ? "bg-[#B8F36B]/20 border-[#B8F36B] ring-1 ring-[#B8F36B]"
+                                : sendToAllPeers || isSelected
                                 ? "bg-[#B8F36B]/10 border-[#B8F36B]/45"
                                 : "bg-[#202520] border-[#303730] hover:border-[#424B42]"
                             }`}
@@ -1209,13 +1331,29 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           </button>
                         );
                       }
+                      const isDropTarget = dropTargetDeviceId === dev.deviceId;
                       return (
                         <button
                           key={dev.deviceId}
                           type="button"
                           disabled={Boolean(invitingDeviceId)}
                           onClick={() => void handleInviteDevice(dev.deviceId)}
-                          className="w-full px-2.5 py-2 rounded-lg border bg-[#202520] border-[#303730] hover:border-[#B8F36B] disabled:opacity-60 flex items-center justify-between gap-2 text-left transition-colors"
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDropTargetDeviceId(dev.deviceId);
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetDeviceId === dev.deviceId) {
+                              setDropTargetDeviceId(null);
+                            }
+                          }}
+                          onDrop={(e) => handleDropOnDevice(dev.deviceId, dev.name, e)}
+                          className={`w-full px-2.5 py-2 rounded-lg border disabled:opacity-60 flex items-center justify-between gap-2 text-left transition-colors ${
+                            isDropTarget
+                              ? "bg-[#B8F36B]/20 border-[#B8F36B] ring-1 ring-[#B8F36B]"
+                              : "bg-[#202520] border-[#303730] hover:border-[#B8F36B]"
+                          }`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             {dev.platform === "android" ? (
@@ -1224,9 +1362,21 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                               <Laptop className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
                             )}
                             <span className="text-xs font-medium truncate">{dev.name}</span>
+                            {dev.discoverySource === "room" && (
+                              <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-[#B8F36B]/15 text-[#B8F36B] shrink-0">
+                                ROOM
+                              </span>
+                            )}
+                            {dev.discoverySource === "paired" && (
+                              <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] shrink-0">
+                                SAVED
+                              </span>
+                            )}
                           </div>
                           <span className="text-xs font-semibold text-[#B8F36B] shrink-0 inline-flex items-center gap-1">
-                            {isInviting ? (
+                            {isDropTarget ? (
+                              "Drop to send"
+                            ) : isInviting ? (
                               <>
                                 <Loader2 className="w-3 h-3 animate-spin" />
                                 <span>Connecting</span>
@@ -1931,15 +2081,56 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                       <span>DTLS-encrypted WebRTC P2P with SHA-256 verification per file</span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <FolderUp className="w-4 h-4 text-[#B8F36B] shrink-0 mt-0.5" />
-                      <span>Drag files or folders, paste screenshots, or export multi-file ZIPs</span>
+                      <Globe className="w-4 h-4 text-[#B8F36B] shrink-0 mt-0.5" />
+                      <span>Public Rooms &amp; remembered devices work across different networks</span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <MessageSquare className="w-4 h-4 text-[#B8F36B] shrink-0 mt-0.5" />
-                      <span>Instant text &amp; link messaging with delivery confirmation</span>
+                      <FolderUp className="w-4 h-4 text-[#B8F36B] shrink-0 mt-0.5" />
+                      <span>Drop files straight onto any device card to connect &amp; send in 1 step</span>
                     </li>
                   </ul>
                 </section>
+
+                {rememberedDevices.length > 0 && (
+                  <section className="bg-[#191D19] border border-[#303730] rounded-xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-semibold text-[#F4F6F0]">
+                        Remembered Devices ({rememberedDevices.length})
+                      </h2>
+                      <span className="text-[10px] font-mono text-[#75D69A]">AUTO-FIND</span>
+                    </div>
+                    <p className="text-[11px] text-[#9AA297] leading-relaxed">
+                      Previously paired devices automatically find each other even on different
+                      networks.
+                    </p>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                      {rememberedDevices.map((dev) => (
+                        <div
+                          key={dev.pairKey}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#202520] border border-[#303730] flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {dev.peerPlatform === "android" || dev.peerPlatform === "ios" ? (
+                              <Smartphone className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                            ) : (
+                              <Laptop className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                            )}
+                            <span className="text-xs font-medium truncate">{dev.peerName}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => droplinkRuntime.forgetRememberedDevice(dev.pairKey)}
+                            aria-label={`Forget ${dev.peerName}`}
+                            title="Forget remembered device"
+                            className="p-1 rounded text-[#9AA297] hover:text-[#FF7474] transition-colors shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </aside>
 
               {/* Center Column: Devices on Same Wi-Fi + Drop Zone */}
@@ -1968,29 +2159,57 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     </div>
 
                     {visibleNearbyDevices.length === 0 ? (
-                      <div className="p-6 rounded-lg bg-[#202520] border border-[#303730] text-center space-y-2">
-                        <div className="w-8 h-8 rounded-full bg-[#191D19] border border-[#303730] flex items-center justify-center mx-auto">
-                          <Wifi className="w-4 h-4 text-[#B8F36B] animate-pulse" />
+                      <div className="p-6 rounded-lg bg-[#202520] border border-[#303730] text-center space-y-2.5 overflow-hidden">
+                        <div className="relative w-10 h-10 flex items-center justify-center mx-auto my-2">
+                          <span
+                            aria-hidden="true"
+                            className="dl-radar-ring absolute inset-0 rounded-full border border-[#B8F36B]/50"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="dl-radar-ring-delayed absolute inset-0 rounded-full border border-[#B8F36B]/40"
+                          />
+                          <div className="relative w-9 h-9 rounded-full bg-[#191D19] border border-[#B8F36B]/45 flex items-center justify-center">
+                            <Wifi className="w-4 h-4 text-[#B8F36B]" />
+                          </div>
                         </div>
                         <p className="text-xs font-medium text-[#F4F6F0]">
-                          Looking for nearby devices...
+                          {publicRoomCode
+                            ? `Listening in Public Room ${publicRoomCode}...`
+                            : "Looking for nearby devices..."}
                         </p>
                         <p className="text-[11px] text-[#9AA297] leading-relaxed max-w-xs mx-auto">
-                          Open DropLink on another phone or computer on the same Wi-Fi, or pair
-                          across networks with the QR code.
+                          Open DropLink on another phone or computer on the same Wi-Fi, join a
+                          Public Room, or pair with the QR code.
                         </p>
                       </div>
                     ) : (
                       <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
                         {visibleNearbyDevices.map((dev) => {
                           const isInviting = invitingDeviceId === dev.deviceId;
+                          const isDropTarget = dropTargetDeviceId === dev.deviceId;
                           return (
                             <button
                               key={dev.deviceId}
                               type="button"
                               disabled={Boolean(invitingDeviceId) || isPendingApproval}
                               onClick={() => void handleInviteDevice(dev.deviceId)}
-                              className="w-full p-3 rounded-lg bg-[#202520] border border-[#303730] hover:border-[#B8F36B] disabled:opacity-60 flex items-center justify-between text-left transition-colors"
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setDropTargetDeviceId(dev.deviceId);
+                              }}
+                              onDragLeave={() => {
+                                if (dropTargetDeviceId === dev.deviceId) {
+                                  setDropTargetDeviceId(null);
+                                }
+                              }}
+                              onDrop={(e) => handleDropOnDevice(dev.deviceId, dev.name, e)}
+                              className={`w-full p-3 rounded-lg border disabled:opacity-60 flex items-center justify-between text-left transition-colors ${
+                                isDropTarget
+                                  ? "bg-[#B8F36B]/20 border-[#B8F36B] ring-1 ring-[#B8F36B]"
+                                  : "bg-[#202520] border-[#303730] hover:border-[#B8F36B]"
+                              }`}
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 <div className="w-8 h-8 rounded-md bg-[#191D19] border border-[#303730] flex items-center justify-center shrink-0">
@@ -2001,14 +2220,30 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                   )}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="text-xs font-medium truncate">{dev.name}</p>
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="text-xs font-medium truncate">{dev.name}</p>
+                                    {dev.discoverySource === "room" && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#B8F36B]/15 text-[#B8F36B] shrink-0">
+                                        ROOM
+                                      </span>
+                                    )}
+                                    {dev.discoverySource === "paired" && (
+                                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] shrink-0">
+                                        SAVED
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[11px] font-mono text-[#9AA297] uppercase">
-                                    {dev.platform} · Tap to pair
+                                    {isDropTarget
+                                      ? "Drop files to send directly"
+                                      : `${dev.platform} · Tap to pair or drop files`}
                                   </p>
                                 </div>
                               </div>
                               <span className="text-xs font-semibold text-[#B8F36B] shrink-0 pl-3 inline-flex items-center gap-1">
-                                {isInviting ? (
+                                {isDropTarget ? (
+                                  "Drop"
+                                ) : isInviting ? (
                                   <>
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                     <span>Connecting</span>
@@ -2640,6 +2875,166 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Public Room Modal (PairDrop-style cross-network room discovery) */}
+      {publicRoomModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="public-room-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPublicRoomModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md bg-[#191D19] border-t sm:border border-[#303730] rounded-t-2xl sm:rounded-xl p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[#B8F36B]" />
+                <h2 id="public-room-title" className="text-sm font-semibold">
+                  Public Room (Any Network)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublicRoomModalOpen(false)}
+                aria-label="Close public room dialog"
+                className="min-w-[34px] min-h-[34px] flex items-center justify-center p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#9AA297] leading-relaxed">
+              Share files across different Wi-Fi networks, mobile data, or VPNs. Everyone in the
+              same Public Room automatically appears in your nearby list.
+            </p>
+
+            {publicRoomCode ? (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-lg bg-[#202520] border border-[#B8F36B]/40">
+                  {publicRoomUrl && (
+                    <div className="p-2 bg-[#F4F6F0] rounded-lg shrink-0">
+                      <QRCodeSVG value={publicRoomUrl} size={104} />
+                    </div>
+                  )}
+                  <div className="space-y-2 min-w-0 flex-1 w-full">
+                    <p className="text-[11px] text-[#9AA297]">Active room code</p>
+                    <div className="flex items-center gap-2">
+                      <span
+                        data-testid="active-public-room-code"
+                        className="text-xl font-mono font-semibold tracking-widest text-[#B8F36B]"
+                      >
+                        {publicRoomCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(publicRoomUrl);
+                          setCopiedRoomLink(true);
+                          setTimeout(() => setCopiedRoomLink(false), 1800);
+                          pushToast("Public Room link copied", "success");
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B]"
+                      >
+                        {copiedRoomLink ? (
+                          <Check className="w-3.5 h-3.5 text-[#75D69A]" />
+                        ) : (
+                          <Link2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedRoomLink ? "Copied" : "Copy Link"}</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[#9AA297]">
+                      Share this code or scan the QR on any device to meet in this room.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      droplinkRuntime.leavePublicRoom();
+                      setPublicRoomModalOpen(false);
+                    }}
+                    className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
+                  >
+                    Leave Room
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPublicRoomModalOpen(false)}
+                    className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <button
+                  type="button"
+                  onClick={handleCreateInstantRoom}
+                  className="w-full py-2.5 px-4 rounded-lg text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors inline-flex items-center justify-center gap-2"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Create Instant Public Room</span>
+                </button>
+
+                <form onSubmit={handleJoinRoomSubmit} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={roomCodeDraft}
+                    onChange={(e) => setRoomCodeDraft(e.target.value.toUpperCase())}
+                    placeholder="Enter room code (e.g. K7M4P)"
+                    aria-label="Public room code"
+                    maxLength={16}
+                    className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#303730] px-3 py-2.5 sm:py-2 text-base sm:text-xs font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors"
+                  />
+                  <button
+                    type="submit"
+                    disabled={roomCodeDraft.trim().length < 3}
+                    className="px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold border border-[#303730] bg-[#202520] hover:border-[#B8F36B] disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    Join Room
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Floating Non-Blocking Toast Notifications */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col items-stretch sm:items-end gap-2 pointer-events-none pb-[env(safe-area-inset-bottom)]"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`dl-toast-enter pointer-events-auto px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 shadow-xl max-w-sm ${
+                toast.kind === "success"
+                  ? "bg-[#191D19] border-[#75D69A]/50 text-[#75D69A]"
+                  : toast.kind === "error"
+                  ? "bg-[#191D19] border-[#FF7474]/50 text-[#FF7474]"
+                  : "bg-[#191D19] border-[#303730] text-[#F4F6F0]"
+              }`}
+            >
+              <span className="truncate">{toast.message}</span>
+              <button
+                type="button"
+                onClick={() => dismissToast(toast.id)}
+                aria-label="Dismiss notification"
+                className="text-[#9AA297] hover:text-[#F4F6F0] shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
 

@@ -338,4 +338,49 @@ test.describe("DropLink Simple Direct Sharing", () => {
     await bobCtx.close();
     await charlieCtx.close();
   });
+
+  test("supports PairDrop-style Public Rooms via ?room= link and remembers paired devices", async ({
+    browser,
+  }) => {
+    const aliceCtx = await browser.newContext();
+    const bobCtx = await browser.newContext();
+    const alicePage = await aliceCtx.newPage();
+    const bobPage = await bobCtx.newPage();
+
+    await alicePage.goto("/");
+    await expect(alicePage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+
+    // 1. Alice creates an instant Public Room
+    await alicePage.getByRole("button", { name: /Public Room/i }).click();
+    await alicePage.getByRole("button", { name: /Create Instant Public Room/i }).click();
+    const roomCode = (
+      await alicePage.getByTestId("active-public-room-code").textContent()
+    )?.trim();
+    expect(roomCode).toMatch(/^[A-Z0-9]{5}$/);
+    await alicePage.getByRole("button", { name: "Done" }).click();
+
+    // 2. Bob opens the ?room= deep-link directly -> auto-joins the same Public Room
+    await bobPage.goto(`/?room=${roomCode}`);
+    await expect(bobPage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+    await expect(bobPage.getByRole("button", { name: new RegExp(roomCode!, "i") })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // Alice sees Bob with the ROOM discovery tag and pairs in 1 click
+    await expect(alicePage.getByText("ROOM").first()).toBeVisible({ timeout: 10_000 });
+    await alicePage.getByRole("button", { name: /Connect/i }).first().click();
+    await expect(alicePage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(bobPage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // 3. After disconnecting, both devices persist in Remembered Devices for future cross-network auto-discovery
+    await alicePage.getByRole("button", { name: /Disconnect/i }).click();
+    await expect(alicePage.getByText(/Remembered Devices \(1\)/i)).toBeVisible({ timeout: 10_000 });
+
+    await aliceCtx.close();
+    await bobCtx.close();
+  });
 });
