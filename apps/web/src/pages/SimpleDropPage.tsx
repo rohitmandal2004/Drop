@@ -252,10 +252,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   }, [pairedMobileTab]);
 
-  // Auto-generate a QR pairing session when unpaired OR when opening "Add Device" modal while paired
+  // Always keep a fresh open QR pairing session ready (both unpaired and paired, for cross-network multi-device pairing)
   useEffect(() => {
     if (!currentDevice || !wsConnected || qrSourceSession) return;
-    if (isPaired && !addDeviceModalOpen) return;
     void apiClient
       .createSession({
         deviceId: currentDevice.id,
@@ -263,7 +262,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       })
       .then(setQrInviteSession)
       .catch(() => {});
-  }, [currentDevice, wsConnected, qrSourceSession, isPaired, addDeviceModalOpen, setQrInviteSession]);
+  }, [currentDevice, wsConnected, qrSourceSession, setQrInviteSession]);
 
   // Re-sync nearby Wi-Fi devices whenever the browser tab regains focus or network returns
   useEffect(() => {
@@ -296,7 +295,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       const rem = Math.ceil((expiresMs - Date.now()) / 1000);
       if (rem <= 0) {
         setTtlRemainingSec(0);
-        if (currentDevice && wsConnected && (!isPaired || addDeviceModalOpen)) {
+        if (currentDevice && wsConnected) {
           void apiClient
             .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
             .then(setQrInviteSession)
@@ -316,8 +315,6 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     qrSourceSession?.status,
     currentDevice,
     wsConnected,
-    isPaired,
-    addDeviceModalOpen,
     setQrInviteSession,
   ]);
 
@@ -849,8 +846,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
         {isPaired ? (
           /* Full-Width 3-Column Paired Workstation on Desktop, Adaptive Split on Tablet/Mobile */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left Rail: Local Device + Connected Peer Controls + Network Roster */}
-            <aside className="lg:col-span-3 grid grid-cols-1 md:grid-cols-12 lg:grid-cols-1 gap-3.5 sm:gap-4 lg:sticky lg:top-[4.75rem]">
+            {/* Left Rail: Local Device + Connected Peer Controls + Network Radar + Always-Ready QR/Code */}
+            <aside className="lg:col-span-3 grid grid-cols-1 md:grid-cols-12 lg:grid-cols-1 gap-3.5 sm:gap-4">
               {currentDevice && (
                 <section className="md:col-span-5 lg:col-span-1 bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3 flex flex-col justify-center">
                   <div className="flex items-center justify-between gap-2.5">
@@ -1148,8 +1145,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               {/* Same-Network Radar: always lets you connect additional nearby devices without disconnecting */}
               <section
                 className={`${
-                  unconnectedNearbyDevices.length > 0 ? "block" : "hidden lg:block"
-                } md:col-span-12 lg:col-span-1 bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3`}
+                  unconnectedNearbyDevices.length > 0 ? "block" : "hidden md:block"
+                } md:col-span-6 lg:col-span-1 bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1243,6 +1240,132 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     })}
                   </div>
                 )}
+              </section>
+
+              {/* Always-Ready QR / 8-char Code Card (for adding devices on another network while already paired) */}
+              <section className="hidden md:block md:col-span-6 lg:col-span-1 bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <QrCode className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                    <h3 className="text-xs font-semibold truncate">Add via QR or Code</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScannerOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors shrink-0"
+                  >
+                    <Camera className="w-3 h-3" />
+                    <span>Scan QR</span>
+                  </button>
+                </div>
+
+                {qrSourceSession?.pairingCode ? (
+                  <div className="flex items-center gap-3 p-3 rounded-lg bg-[#202520] border border-[#303730]">
+                    {qrUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setAddDeviceModalOpen(true)}
+                        title="Enlarge QR code"
+                        aria-label="Enlarge QR code"
+                        className="p-1.5 bg-[#F4F6F0] rounded-md shrink-0 hover:opacity-90 transition-opacity"
+                      >
+                        <QRCodeSVG value={qrUrl} size={72} />
+                      </button>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] text-[#9AA297] truncate">
+                          Other network code
+                        </span>
+                        {ttlRemainingSec !== null && (
+                          <span className="text-[10px] font-mono text-[#9AA297] tabular-nums shrink-0">
+                            {formatCountdown(ttlRemainingSec)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          data-testid="paired-qr-code-value"
+                          className="text-sm font-mono font-semibold tracking-wider text-[#B8F36B]"
+                        >
+                          {qrSourceSession.pairingCode}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Copy pairing code"
+                          title="Copy code"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(qrSourceSession.pairingCode ?? "");
+                            setCopiedCode(true);
+                            setTimeout(() => setCopiedCode(false), 1500);
+                          }}
+                          className="p-1 rounded border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0]"
+                        >
+                          {copiedCode ? (
+                            <Check className="w-3 h-3 text-[#75D69A]" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                        {qrUrl && (
+                          <button
+                            type="button"
+                            aria-label="Copy invite link"
+                            title="Copy invite link"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(qrUrl);
+                              setCopiedLink(true);
+                              setTimeout(() => setCopiedLink(false), 1500);
+                            }}
+                            className="p-1 rounded border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0]"
+                          >
+                            {copiedLink ? (
+                              <Check className="w-3 h-3 text-[#75D69A]" />
+                            ) : (
+                              <Link2 className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          currentDevice &&
+                          void apiClient
+                            .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
+                            .then(setQrInviteSession)
+                        }
+                        className="inline-flex items-center gap-1 text-[10px] text-[#9AA297] hover:text-[#F4F6F0] underline"
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" />
+                        <span>New QR</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-[#202520] border border-[#303730] text-[11px] text-[#9AA297] flex items-center gap-2">
+                    <Loader2 className="w-3 h-3 animate-spin text-[#B8F36B]" />
+                    <span>Generating QR invite...</span>
+                  </div>
+                )}
+
+                <form onSubmit={(e) => void handleJoinSubmit(e)} className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={codeInput}
+                    onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Enter 8-char code"
+                    aria-label="Join another device by 8-character code"
+                    className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#303730] px-2.5 py-1.5 text-base sm:text-xs font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !codeInput.trim()}
+                    className="px-3 py-1.5 rounded-md text-xs font-semibold border border-[#303730] bg-[#202520] hover:border-[#B8F36B] disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    {busy ? "..." : "Join"}
+                  </button>
+                </form>
               </section>
             </aside>
 

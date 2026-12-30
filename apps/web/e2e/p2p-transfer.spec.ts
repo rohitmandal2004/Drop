@@ -277,17 +277,19 @@ test.describe("DropLink Simple Direct Sharing", () => {
       timeout: 15_000,
     });
 
-    // 2. While STILL connected to Bob Phone, Alice connects to Charlie Tablet too
-    await expect(alicePage.getByRole("button", { name: /Charlie Tablet/i })).toBeVisible({
-      timeout: 10_000,
-    });
-    await alicePage.getByRole("button", { name: /Charlie Tablet/i }).click();
+    // 2. While STILL connected to Bob Phone, Charlie joins Alice via Alice's always-visible QR/8-char code (cross-network flow)
+    await expect(alicePage.getByTestId("paired-qr-code-value")).toBeVisible({ timeout: 10_000 });
+    const crossNetCode = (await alicePage.getByTestId("paired-qr-code-value").textContent())?.trim();
+    expect(crossNetCode).toMatch(/^[0-9A-Z]{8}$/);
+    await charliePage.locator("input[type='text']").fill(crossNetCode!);
+    await charliePage.getByRole("button", { name: "Join" }).click();
     await expect(
       charliePage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)
     ).toBeVisible({ timeout: 15_000 });
 
-    // Alice now sees both peers connected simultaneously
+    // Alice now sees both peers connected simultaneously AND auto-generates a fresh QR code for a 3rd device
     await expect(alicePage.getByText("Connected (2)")).toBeVisible({ timeout: 10_000 });
+    await expect(alicePage.getByTestId("paired-qr-code-value")).toBeVisible({ timeout: 10_000 });
 
     // Both Bob and Charlie enable Auto-accept
     await bobPage.getByRole("button", { name: /Auto-accept/i }).click();
