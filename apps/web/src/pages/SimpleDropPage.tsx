@@ -52,6 +52,7 @@ import { DropLinkLogo } from "../components/DropLinkLogo";
 import { TransferCard } from "../components/TransferCard";
 import { extractFilesFromDataTransfer } from "../lib/droppedFiles";
 import { apiClient, droplinkRuntime, PUBLIC_APP_URL } from "../lib/droplinkRuntime";
+import { consumeSharedIntake, usePwaInstall } from "../lib/pwa";
 import { createZipBlobFromUrls } from "../lib/zipBuilder";
 import { useAppStore, type ReceivedFileResult } from "../stores/appStore";
 
@@ -178,6 +179,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [nameDraft, setNameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [ttlRemainingSec, setTtlRemainingSec] = useState<number | null>(null);
+  const [installGuideMode, setInstallGuideMode] = useState<"ios" | "manual" | null>(null);
+  const [sharedQueueFiles, setSharedQueueFiles] = useState<File[]>([]);
+  const [sharedQueueText, setSharedQueueText] = useState<string | null>(null);
+
+  const { isStandalone, hasNativePrompt, triggerInstall } = usePwaInstall();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -248,6 +254,27 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
   }, [activeSession?.id, activeSession?.expiresAt, activeSession?.status, currentDevice, wsConnected, setActiveSession]);
+
+  // Handle Android app shortcuts (`?action=scan`) and OS Share Target intake (`?shared=1`)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("action") === "scan") {
+      setScannerOpen(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+    if (params.get("shared") === "1") {
+      window.history.replaceState({}, "", window.location.pathname);
+      void consumeSharedIntake().then((intake) => {
+        if (!intake) return;
+        if (intake.files.length > 0) {
+          setSharedQueueFiles(intake.files);
+        }
+        if (intake.text) {
+          setSharedQueueText(intake.text);
+        }
+      });
+    }
+  }, []);
 
   // If opened by scanning a QR code with the phone's native Camera (`?pair=...`), auto-join
   useEffect(() => {
@@ -478,6 +505,41 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   };
 
+  const handleInstallClick = async () => {
+    const outcome = await triggerInstall();
+    if (outcome === "ios-guide") {
+      setInstallGuideMode("ios");
+    } else if (outcome === "manual-guide") {
+      setInstallGuideMode("manual");
+    } else if (outcome === "accepted") {
+      setStatusBanner({
+        kind: "success",
+        message: "DropLink is installing to your home screen / apps.",
+      });
+    }
+  };
+
+  const handleSendSharedQueue = async () => {
+    if (!isPaired) {
+      setError("Tap a device on Same Wi-Fi or scan a QR code first to send your shared items.");
+      return;
+    }
+    const filesToSend = sharedQueueFiles;
+    const textToSend = sharedQueueText;
+    setSharedQueueFiles([]);
+    setSharedQueueText(null);
+    try {
+      if (filesToSend.length > 0) {
+        await droplinkRuntime.sendFilesToSession(filesToSend);
+      }
+      if (textToSend) {
+        await droplinkRuntime.sendBeamText(textToSend);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send shared items");
+    }
+  };
+
   const onFileInput = (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
@@ -526,8 +588,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       )}
 
       {/* Header */}
-      <header className="border-b border-[#303730] bg-[#191D19]/90 sticky top-0 z-30 backdrop-blur-xs">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+      <header className="border-b border-[#303730] bg-[#191D19]/90 sticky top-0 z-30 backdrop-blur-xs pt-[env(safe-area-inset-top)]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <DropLinkLogo size={30} connected={isPaired} />
             <span className="hidden md:inline text-xs text-[#9AA297]">
@@ -535,7 +597,25 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs">
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={() => void handleInstallClick()}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                  hasNativePrompt
+                    ? "bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684]"
+                    : "bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B]"
+                }`}
+                title="Install DropLink as a standalone app"
+              >
+                <Download className="w-3 h-3 shrink-0" />
+                <span>
+                  Install<span className="hidden sm:inline"> App</span>
+                </span>
+              </button>
+            )}
+
             <span
               className={`inline-flex items-center gap-1.5 font-mono px-2.5 py-1 rounded-md border text-[11px] ${
                 wsConnected
@@ -574,7 +654,49 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-6">
+        {/* Shared from Android / OS Share Sheet Intake Tray */}
+        {(sharedQueueFiles.length > 0 || sharedQueueText) && (
+          <section className="bg-[#191D19] border border-[#B8F36B]/50 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-semibold text-[#B8F36B]">
+                Shared into DropLink — Ready to Send
+              </p>
+              <p className="text-xs text-[#F4F6F0] truncate">
+                {sharedQueueFiles.length > 0
+                  ? `${sharedQueueFiles.length} ${sharedQueueFiles.length === 1 ? "file" : "files"} (${formatBytes(sharedQueueFiles.reduce((s, f) => s + f.size, 0))})`
+                  : sharedQueueText}
+              </p>
+              {!isPaired && (
+                <p className="text-[11px] text-[#9AA297]">
+                  Tap a device below to connect, then tap Send Now.
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleSendSharedQueue()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send Now</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSharedQueueFiles([]);
+                  setSharedQueueText(null);
+                }}
+                aria-label="Discard shared items"
+                className="p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* Local Device Identity & Rename Bar (visible on all screen sizes incl. Android) */}
         {currentDevice && (
           <section className="bg-[#191D19] border border-[#303730] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -1442,6 +1564,79 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                 className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Accept &amp; Receive
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Install App Instructions Modal (iOS Safari / Browsers without native prompt) */}
+      {installGuideMode && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="install-guide-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInstallGuideMode(null);
+          }}
+        >
+          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <DropLinkLogo size={26} showWordmark={false} />
+                <h2 id="install-guide-title" className="text-base font-semibold">
+                  Install DropLink App
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInstallGuideMode(null)}
+                aria-label="Close install instructions"
+                className="p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {installGuideMode === "ios" ? (
+              <ol className="text-xs text-[#9AA297] space-y-2 list-decimal list-inside leading-relaxed">
+                <li>
+                  Tap the <strong className="text-[#F4F6F0]">Share</strong> button at the bottom of
+                  Safari.
+                </li>
+                <li>
+                  Scroll down and tap{" "}
+                  <strong className="text-[#F4F6F0]">Add to Home Screen</strong>.
+                </li>
+                <li>
+                  Tap <strong className="text-[#F4F6F0]">Add</strong> to launch DropLink as a
+                  full-screen app.
+                </li>
+              </ol>
+            ) : (
+              <ol className="text-xs text-[#9AA297] space-y-2 list-decimal list-inside leading-relaxed">
+                <li>
+                  Open your browser menu (<strong className="text-[#F4F6F0]">⋮</strong> in Chrome or{" "}
+                  <strong className="text-[#F4F6F0]">⋯</strong> in Edge).
+                </li>
+                <li>
+                  Select <strong className="text-[#F4F6F0]">Install app</strong> or{" "}
+                  <strong className="text-[#F4F6F0]">Add to Home screen</strong>.
+                </li>
+                <li>
+                  Once installed on Android, DropLink also appears in your phone&apos;s{" "}
+                  <strong className="text-[#F4F6F0]">Share menu</strong> for 1-tap photo &amp; file
+                  transfers.
+                </li>
+              </ol>
+            )}
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setInstallGuideMode(null)}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+              >
+                Got it
               </button>
             </div>
           </div>
