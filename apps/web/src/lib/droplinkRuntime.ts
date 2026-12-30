@@ -20,6 +20,25 @@ import {
   getOrCreateDeviceFingerprint,
   setSavedDeviceName,
 } from "./deviceIdentity";
+import { playBeamChime, playConnectedChime, playReceiveChime } from "./soundEffects";
+
+interface SidebandBeamPayload {
+  kind: "beam_text";
+  id: string;
+  text: string;
+  sentAt: string;
+}
+
+function looksLikeUrl(text: string): boolean {
+  try {
+    const trimmed = text.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return false;
+    new URL(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) || "http://localhost:8000";
@@ -36,7 +55,8 @@ export const apiClient = new DropLinkApiClient({
 
 function createDataChannelMux(
   realChannel: RTCDataChannel,
-  getActiveSenderTransferIds: () => Set<string>
+  getActiveSenderTransferIds: () => Set<string>,
+  onSidebandText: (rawText: string) => void
 ): { senderChannel: DataChannelLike; receiverChannel: DataChannelLike } {
   const createFacade = (): DataChannelLike => ({
     get readyState() {
@@ -88,6 +108,10 @@ function createDataChannelMux(
     chain = chain
       .then(async () => {
         const raw = ev.data;
+        if (typeof raw === "string") {
+          onSidebandText(raw);
+          return;
+        }
         let bytes: Uint8Array;
         if (raw instanceof ArrayBuffer) {
           bytes = new Uint8Array(raw);
@@ -268,17 +292,11 @@ class DropLinkRuntime {
     });
     state.setCurrentDevice(device);
 
-    const [devices, iceServers, history, shares] = await Promise.all([
-      apiClient.listDevices(),
-      apiClient.getIceServers().catch(() => [{ urls: ["stun:stun.l.google.com:19302"] }]),
-      apiClient.listTransfers().catch(() => []),
-      apiClient.listShareLinks().catch(() => []),
-    ]);
+    const iceServers = await apiClient
+      .getIceServers()
+      .catch(() => [{ urls: ["stun:stun.l.google.com:19302"] }]);
 
     this.iceServers = iceServers;
-    state.setDevices(devices);
-    state.setTransferHistory(history);
-    state.setShareLinks(shares);
 
     if (this.signaling) {
       this.signaling.disconnect();
@@ -465,6 +483,7 @@ class DropLinkRuntime {
     const store = useAppStore.getState();
     store.setActiveSession(null);
     store.setPairedPeer(null);
+    store.setAutoAcceptIncoming(false);
     store.setConnectionTransport(null);
     store.setStatusBanner({
       kind: "info",
@@ -504,6 +523,9 @@ class DropLinkRuntime {
                 ? "Connected via TURN relay."
                 : "Direct peer-to-peer WebRTC DataChannel active.",
           });
+          if (useAppStore.getState().soundEnabled) {
+            playConnectedChime();
+          }
         }
       },
     });
@@ -559,6 +581,9 @@ class DropLinkRuntime {
                   ? "Connected via TURN relay."
                   : "Direct peer-to-peer WebRTC DataChannel active.",
             });
+            if (useAppStore.getState().soundEnabled) {
+              playConnectedChime();
+            }
           } else if (connState === "fallback_recommended" || connState === "failed") {
             clearTimeout(timer);
             reject(new Error("Direct WebRTC P2P unavailable"));
@@ -582,7 +607,27 @@ class DropLinkRuntime {
     this.dataChannel = channel;
     const { senderChannel, receiverChannel } = createDataChannelMux(
       channel,
-      () => this.activeSenderTransferIds
+      () => this.activeSenderTransferIds,
+      (rawText) => {
+        try {
+          const parsed = JSON.parse(rawText) as Partial<SidebandBeamPayload>;
+          if (parsed.kind === "beam_text" && typeof parsed.text === "string" && parsed.text.trim()) {
+            const store = useAppStore.getState();
+            store.addBeamMessage({
+              id: parsed.id ?? crypto.randomUUID(),
+              direction: "received",
+              text: parsed.text,
+              sentAt: parsed.sentAt ?? new Date().toISOString(),
+              isUrl: looksLikeUrl(parsed.text),
+            });
+            if (store.soundEnabled) {
+              playBeamChime();
+            }
+          }
+        } catch {
+          // ignore malformed sideband frames
+        }
+      }
     );
     this.senderChannel = senderChannel;
 
@@ -596,6 +641,7 @@ class DropLinkRuntime {
         if (store.activeSession?.status === "paired") {
           store.setActiveSession(null);
           store.setPairedPeer(null);
+          store.setAutoAcceptIncoming(false);
           store.setConnectionTransport(null);
           store.setStatusBanner({
             kind: "info",
@@ -613,6 +659,9 @@ class DropLinkRuntime {
       channel: receiverChannel,
       transportMode: mode,
       onApproveTransfer: async (transferId, totalFiles, totalBytes) => {
+        if (useAppStore.getState().autoAcceptIncoming) {
+          return true;
+        }
         return new Promise<boolean>((resolve) => {
           useAppStore.getState().setPendingTransferPrompt({
             transferId,
@@ -638,7 +687,8 @@ class DropLinkRuntime {
               await writable.close();
               writableByFile.delete(fileId);
               mimeByFile.delete(fileId);
-              useAppStore.getState().addReceivedFile({
+              const store = useAppStore.getState();
+              store.addReceivedFile({
                 fileId,
                 name,
                 mimeType: inferredMime,
@@ -648,6 +698,10 @@ class DropLinkRuntime {
                 verified,
                 receivedAt: new Date().toISOString(),
               });
+              if (verified) {
+                store.recordReceivedStats(1, sizeBytes);
+                if (store.soundEnabled) playReceiveChime();
+              }
             },
           };
         }
@@ -673,7 +727,8 @@ class DropLinkRuntime {
             mimeByFile.delete(fileId);
             const blob = new Blob(ordered, { type: mime });
             const downloadUrl = URL.createObjectURL(blob);
-            useAppStore.getState().addReceivedFile({
+            const store = useAppStore.getState();
+            store.addReceivedFile({
               fileId,
               name,
               mimeType: mime,
@@ -683,9 +738,49 @@ class DropLinkRuntime {
               verified,
               receivedAt: new Date().toISOString(),
             });
+            if (verified) {
+              store.recordReceivedStats(1, sizeBytes);
+              if (store.soundEnabled) playReceiveChime();
+            }
           },
         };
       },
+    });
+  }
+
+  async sendBeamText(rawText: string): Promise<void> {
+    const text = rawText.trim();
+    if (!text) return;
+    const state = useAppStore.getState();
+    const device = state.currentDevice;
+    const session = state.activeSession;
+    if (!device || !session || session.status !== "paired") {
+      throw new Error("Connect to a device first to beam text or links.");
+    }
+
+    if (!this.dataChannel || this.dataChannel.readyState !== "open") {
+      const targetId =
+        session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
+      await this.openPeerConnection(session.id, targetId, true);
+    }
+
+    if (!this.dataChannel || this.dataChannel.readyState !== "open") {
+      throw new Error("Direct peer connection is not open yet.");
+    }
+
+    const payload: SidebandBeamPayload = {
+      kind: "beam_text",
+      id: crypto.randomUUID(),
+      text,
+      sentAt: new Date().toISOString(),
+    };
+    this.dataChannel.send(JSON.stringify(payload));
+    useAppStore.getState().addBeamMessage({
+      id: payload.id,
+      direction: "sent",
+      text: payload.text,
+      sentAt: payload.sentAt,
+      isUrl: looksLikeUrl(payload.text),
     });
   }
 
@@ -723,6 +818,7 @@ class DropLinkRuntime {
         session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
       const transferId = crypto.randomUUID();
       this.activeSenderTransferIds.add(transferId);
+      const totalSentBytes = files.reduce((sum, f) => sum + f.size, 0);
       try {
         await this.manager.startP2PSend({
           transferId,
@@ -733,6 +829,7 @@ class DropLinkRuntime {
           files: sources,
           transportMode: state.connectionTransport === "turn" ? "turn" : "p2p",
         });
+        useAppStore.getState().recordSentStats(files.length, totalSentBytes);
       } finally {
         this.activeSenderTransferIds.delete(transferId);
       }
@@ -748,6 +845,7 @@ class DropLinkRuntime {
         if (this.dataChannel && this.senderChannel && this.dataChannel.readyState === "open") {
           const transferId = crypto.randomUUID();
           this.activeSenderTransferIds.add(transferId);
+          const totalSentBytes = files.reduce((sum, f) => sum + f.size, 0);
           try {
             await this.manager.startP2PSend({
               transferId,
@@ -759,6 +857,7 @@ class DropLinkRuntime {
               transportMode:
                 useAppStore.getState().connectionTransport === "turn" ? "turn" : "p2p",
             });
+            useAppStore.getState().recordSentStats(files.length, totalSentBytes);
           } finally {
             this.activeSenderTransferIds.delete(transferId);
           }

@@ -7,6 +7,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
@@ -31,14 +32,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.repo = repo or build_repository(settings)
         app.state.redis = redis_store or await RedisStore.from_url(settings.redis_url)
+        app.state.repo = repo or build_repository(settings, app.state.redis)
         app.state.storage = storage or S3StorageService(settings)
+        app.state.active_ws_connections = 0
 
         cleanup_task: asyncio.Task[None] | None = None
         if enable_cleanup_worker:
             cleanup_task = asyncio.create_task(
-                cleanup_loop(app.state.repo, app.state.storage)
+                cleanup_loop(app.state.repo, app.state.storage, app.state.redis)
             )
         try:
             yield
@@ -57,6 +59,7 @@ def create_app(
         lifespan=lifespan,
     )
 
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -69,11 +72,14 @@ def create_app(
     app.include_router(signaling_router)
 
     @app.get("/health", tags=["system"])
-    async def health() -> dict[str, str]:
+    async def health() -> dict[str, object]:
+        redis_obj = getattr(app.state, "redis", None)
         return {
             "status": "ok",
             "service": "droplink-backend",
             "environment": settings.droplink_env,
+            "store_mode": "redis" if (redis_obj and redis_obj.is_redis_connected) else "in_memory",
+            "active_connections": getattr(app.state, "active_ws_connections", 0),
         }
 
     return app

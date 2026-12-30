@@ -17,6 +17,8 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
+  Eye,
   File as FileIcon,
   FileArchive,
   FileAudio,
@@ -24,9 +26,12 @@ import {
   FileText,
   FileVideo,
   FolderOpen,
+  FolderUp,
   Laptop,
   Link2,
   Loader2,
+  MessageSquare,
+  Package,
   Pencil,
   QrCode,
   RefreshCw,
@@ -36,17 +41,25 @@ import {
   Trash2,
   Unplug,
   UploadCloud,
+  Volume2,
+  VolumeX,
   Wifi,
   X,
+  Zap,
 } from "lucide-react";
 import { formatBytes } from "@droplink/design-system";
 import { DropLinkLogo } from "../components/DropLinkLogo";
 import { TransferCard } from "../components/TransferCard";
+import { extractFilesFromDataTransfer } from "../lib/droppedFiles";
 import { apiClient, droplinkRuntime, PUBLIC_APP_URL } from "../lib/droplinkRuntime";
-import { useAppStore } from "../stores/appStore";
+import { createZipBlobFromUrls } from "../lib/zipBuilder";
+import { useAppStore, type ReceivedFileResult } from "../stores/appStore";
 
 const QrScannerModal = lazy(() =>
   import("../components/QrScannerModal").then((m) => ({ default: m.QrScannerModal }))
+);
+const FilePreviewModal = lazy(() =>
+  import("../components/FilePreviewModal").then((m) => ({ default: m.FilePreviewModal }))
 );
 
 interface SimpleDropPageProps {
@@ -74,6 +87,39 @@ function renderFileTypeIcon(name: string, mimeType?: string) {
   return <FileIcon className="w-4 h-4 text-[#B8F36B] shrink-0" />;
 }
 
+const PREVIEW_TEXT_EXTS = new Set([
+  "txt",
+  "md",
+  "json",
+  "csv",
+  "log",
+  "xml",
+  "yaml",
+  "yml",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "py",
+  "css",
+  "html",
+]);
+
+function isPreviewableFile(file: ReceivedFileResult): boolean {
+  if (!file.downloadUrl) return false;
+  const mime = file.mimeType ?? "";
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return (
+    mime.startsWith("image/") ||
+    mime.startsWith("video/") ||
+    mime.startsWith("audio/") ||
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/pdf" ||
+    PREVIEW_TEXT_EXTS.has(ext)
+  );
+}
+
 function formatCountdown(seconds: number): string {
   const clamped = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(clamped / 60);
@@ -92,6 +138,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     connectionError,
     connectionTransport,
     saveDirectoryName,
+    autoAcceptIncoming,
+    soundEnabled,
+    beamMessages,
+    sessionStats,
     activeTransfers,
     receivedFiles,
     pendingPairingPrompt,
@@ -99,6 +149,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     pendingCloudConsent,
     statusBanner,
     setActiveSession,
+    setAutoAcceptIncoming,
+    setSoundEnabled,
+    clearBeamMessages,
     setPendingTransferPrompt,
     setPendingCloudConsent,
     setStatusBanner,
@@ -108,6 +161,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   } = useAppStore();
 
   const [codeInput, setCodeInput] = useState("");
+  const [beamInput, setBeamInput] = useState("");
+  const [beaming, setBeaming] = useState(false);
+  const [copiedBeamId, setCopiedBeamId] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<ReceivedFileResult | null>(null);
+  const [zipping, setZipping] = useState(false);
+  const [autoAcceptPromptChoice, setAutoAcceptPromptChoice] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -123,6 +182,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [ttlRemainingSec, setTtlRemainingSec] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const autoJoinedRef = useRef(false);
   const dragCounterRef = useRef(0);
 
@@ -231,8 +291,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       dragCounterRef.current = 0;
       setWindowDragging(false);
       setDragging(false);
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      void handleSendFiles(files);
+      void extractFilesFromDataTransfer(e.dataTransfer).then((files) => handleSendFiles(files));
     };
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -371,6 +430,44 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   };
 
+  const handleDownloadZip = async () => {
+    const downloadable = receivedFiles.filter((f) => Boolean(f.downloadUrl));
+    if (downloadable.length === 0) return;
+    setZipping(true);
+    setError(null);
+    try {
+      const zipBlob = await createZipBlobFromUrls(downloadable);
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `droplink-bundle-${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to bundle ZIP archive");
+    } finally {
+      setZipping(false);
+    }
+  };
+
+  const handleSendBeam = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const trimmed = beamInput.trim();
+    if (!trimmed) return;
+    setError(null);
+    setBeaming(true);
+    try {
+      await droplinkRuntime.sendBeamText(trimmed);
+      setBeamInput("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to beam text");
+    } finally {
+      setBeaming(false);
+    }
+  };
+
   const onFileInput = (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
@@ -383,8 +480,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     dragCounterRef.current = 0;
     setDragging(false);
     setWindowDragging(false);
-    const files = Array.from(e.dataTransfer.files);
-    void handleSendFiles(files);
+    void extractFilesFromDataTransfer(e.dataTransfer).then((files) => handleSendFiles(files));
   };
 
   const appOrigin = (PUBLIC_APP_URL || window.location.origin).replace(/\/+$/, "");
@@ -490,6 +586,20 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                 {connectionTransport ?? "PAIRED"}
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => setSoundEnabled(!soundEnabled)}
+              aria-label={soundEnabled ? "Mute notification sounds" : "Enable notification sounds"}
+              title={soundEnabled ? "Sound on" : "Sound muted"}
+              className="p-1.5 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-3.5 h-3.5 text-[#B8F36B]" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
         </div>
       </header>
@@ -576,13 +686,29 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     </span>
                   </span>
                 </div>
-                <p className="text-xs text-[#9AA297] mt-0.5">
-                  Ready to send and receive files directly over WebRTC.
+                <p className="text-xs text-[#9AA297] mt-0.5 tabular-nums">
+                  {sessionStats.filesSent > 0 || sessionStats.filesReceived > 0
+                    ? `${sessionStats.filesSent} sent (${formatBytes(sessionStats.bytesSent)}) · ${sessionStats.filesReceived} received (${formatBytes(sessionStats.bytesReceived)})`
+                    : "Ready to send and receive files, folders, and instant links directly over WebRTC."}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setAutoAcceptIncoming(!autoAcceptIncoming)}
+                aria-pressed={autoAcceptIncoming}
+                title="Automatically accept incoming files from this device without a prompt"
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium border transition-colors ${
+                  autoAcceptIncoming
+                    ? "bg-[#B8F36B]/15 border-[#B8F36B]/50 text-[#B8F36B]"
+                    : "bg-[#202520] border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42]"
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>{autoAcceptIncoming ? "Auto-accept On" : "Auto-accept"}</span>
+              </button>
               {supportsSaveFolder && (
                 <button
                   type="button"
@@ -854,24 +980,151 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
             onChange={onFileInput}
             className="hidden"
           />
+          <input
+            ref={folderInputRef}
+            type="file"
+            webkitdirectory=""
+            multiple
+            onChange={onFileInput}
+            className="hidden"
+          />
           <div className="w-12 h-12 rounded-xl bg-[#202520] border border-[#303730] flex items-center justify-center mx-auto mb-3">
             <UploadCloud className="w-6 h-6 text-[#B8F36B]" />
           </div>
           <p className="text-sm sm:text-base font-medium">
             {isPaired
-              ? "Drop files anywhere, paste an image, or click to send"
-              : "Connect to a device above, then drop files here to share"}
+              ? "Drop files or folders anywhere, paste an image, or click to send"
+              : "Connect to a device above, then drop files or folders here to share"}
           </p>
           <p className="text-xs text-[#9AA297] mt-1.5">
             Direct WebRTC DataChannel · DTLS encrypted · SHA-256 verified · Ctrl+V paste supported
           </p>
-          <div className="mt-5">
+          <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
             <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors">
               <Send className="w-3.5 h-3.5" />
               <span>Choose Files</span>
             </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                folderInputRef.current?.click();
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+            >
+              <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
+              <span>Send Folder</span>
+            </button>
           </div>
         </section>
+
+        {/* Quick P2P Text & Link Beam (when paired) */}
+        {isPaired && (
+          <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#B8F36B]" />
+                <h2 className="text-sm font-semibold">Instant Text &amp; Link Beam</h2>
+              </div>
+              {beamMessages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => clearBeamMessages()}
+                  className="text-xs text-[#9AA297] hover:text-[#F4F6F0] transition-colors"
+                >
+                  Clear ({beamMessages.length})
+                </button>
+              )}
+            </div>
+
+            <form onSubmit={(e) => void handleSendBeam(e)} className="flex gap-2 items-start">
+              <textarea
+                rows={1}
+                value={beamInput}
+                onChange={(e) => setBeamInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendBeam();
+                  }
+                }}
+                placeholder="Beam a URL, Wi-Fi password, 2FA code, or snippet directly to your peer..."
+                aria-label="Text or link to beam"
+                className="flex-1 resize-none rounded-md bg-[#101210] border border-[#303730] px-3 py-2 text-xs text-[#F4F6F0] placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors min-h-[36px]"
+              />
+              <button
+                type="submit"
+                disabled={beaming || !beamInput.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] disabled:opacity-50 transition-colors shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Beam</span>
+              </button>
+            </form>
+
+            {beamMessages.length > 0 && (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                {beamMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`p-3 rounded-lg border flex items-start justify-between gap-3 ${
+                      msg.direction === "received"
+                        ? "bg-[#202520] border-[#B8F36B]/30"
+                        : "bg-[#151815] border-[#303730]"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 text-[11px] font-mono text-[#9AA297]">
+                        <span
+                          className={
+                            msg.direction === "received" ? "text-[#B8F36B]" : "text-[#9AA297]"
+                          }
+                        >
+                          {msg.direction === "received" ? "FROM PEER" : "SENT"}
+                        </span>
+                        <span>·</span>
+                        <span>{new Date(msg.sentAt).toLocaleTimeString()}</span>
+                      </div>
+                      <p className="text-xs text-[#F4F6F0] whitespace-pre-wrap break-words font-mono">
+                        {msg.text}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {msg.isUrl && (
+                        <a
+                          href={msg.text.trim()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Open</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.text);
+                          setCopiedBeamId(msg.id);
+                          setTimeout(() => setCopiedBeamId(null), 1500);
+                        }}
+                        aria-label="Copy beamed text"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                      >
+                        {copiedBeamId === msg.id ? (
+                          <Check className="w-3 h-3 text-[#75D69A]" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedBeamId === msg.id ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Live Transfers & Received Files */}
         {(transferList.length > 0 || receivedFiles.length > 0) && (
@@ -910,16 +1163,27 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   <h2 className="text-sm font-semibold">
                     Received Files ({receivedFiles.length})
                   </h2>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     {downloadableReceivedCount > 1 && (
-                      <button
-                        type="button"
-                        onClick={handleSaveAllReceived}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
-                      >
-                        <Download className="w-3 h-3" />
-                        <span>Save All</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={zipping}
+                          onClick={() => void handleDownloadZip()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] disabled:opacity-50 transition-colors"
+                        >
+                          <Package className="w-3 h-3 text-[#B8F36B]" />
+                          <span>{zipping ? "Zipping..." : "Download .zip"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveAllReceived}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Save All</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -968,16 +1232,29 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                             </p>
                           </div>
                         </div>
-                        {file.downloadUrl && (
-                          <a
-                            href={file.downloadUrl}
-                            download={file.name}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors shrink-0"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Save</span>
-                          </a>
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isPreviewableFile(file) && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewFile(file)}
+                              aria-label={`Preview ${file.name}`}
+                              title="Preview"
+                              className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {file.downloadUrl && (
+                            <a
+                              href={file.downloadUrl}
+                              download={file.name}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Save</span>
+                            </a>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -995,6 +1272,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
             onClose={() => setScannerOpen(false)}
             onDetected={handleScanDetected}
           />
+        </Suspense>
+      )}
+
+      {previewFile && (
+        <Suspense fallback={null}>
+          <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
         </Suspense>
       )}
 
@@ -1066,10 +1349,20 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               </strong>{" "}
               ({formatBytes(pendingTransferPrompt.totalBytes)})?
             </p>
+            <label className="flex items-center gap-2 text-xs text-[#9AA297] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoAcceptPromptChoice}
+                onChange={(e) => setAutoAcceptPromptChoice(e.target.checked)}
+                className="accent-[#B8F36B]"
+              />
+              <span>Auto-accept future files from this device</span>
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => {
+                  setAutoAcceptPromptChoice(false);
                   pendingTransferPrompt.resolve(false);
                   setPendingTransferPrompt(null);
                 }}
@@ -1080,6 +1373,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               <button
                 type="button"
                 onClick={() => {
+                  if (autoAcceptPromptChoice) {
+                    setAutoAcceptIncoming(true);
+                  }
+                  setAutoAcceptPromptChoice(false);
                   pendingTransferPrompt.resolve(true);
                   setPendingTransferPrompt(null);
                 }}

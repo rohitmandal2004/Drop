@@ -8,6 +8,12 @@ import { useAppStore } from "./stores/appStore";
 const queryClient = new QueryClient();
 let bootstrapPromise: Promise<void> | null = null;
 
+function jitteredDelayMs(attempt: number): number {
+  const base = Math.min(10_000, 1_500 * 2 ** attempt);
+  const jitter = Math.floor(Math.random() * 1_200);
+  return base + jitter;
+}
+
 export function App() {
   const setServerWaking = useAppStore((s) => s.setServerWaking);
   const setConnectionError = useAppStore((s) => s.setConnectionError);
@@ -19,13 +25,25 @@ export function App() {
       }
     }, 4_000);
 
+    const maxAttempts = 3;
     try {
-      if (!bootstrapPromise) {
-        bootstrapPromise = droplinkRuntime.ensureGuestSessionAndBootstrap().finally(() => {
-          bootstrapPromise = null;
-        });
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          if (!bootstrapPromise) {
+            bootstrapPromise = droplinkRuntime.ensureGuestSessionAndBootstrap().finally(() => {
+              bootstrapPromise = null;
+            });
+          }
+          await bootstrapPromise;
+          return;
+        } catch (err) {
+          if (attempt === maxAttempts - 1) {
+            throw err;
+          }
+          setServerWaking(true);
+          await new Promise((r) => setTimeout(r, jitteredDelayMs(attempt)));
+        }
       }
-      await bootstrapPromise;
     } catch (err) {
       setServerWaking(false);
       setConnectionError(

@@ -10,7 +10,7 @@ from functools import lru_cache
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import Settings, get_settings
@@ -24,6 +24,41 @@ class AuthenticatedUser:
     user_id: str
     email: str | None = None
     role: str = "authenticated"
+
+
+def extract_client_ip_from_headers(
+    headers: dict[str, str] | object,
+    fallback_host: str | None,
+) -> str:
+    """Resolve real client IP behind Vercel/Render/Fly/Cloudflare reverse proxies."""
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        cf_ip = str(getter("cf-connecting-ip") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = str(getter("x-forwarded-for") or "").strip()
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+        x_real = str(getter("x-real-ip") or "").strip()
+        if x_real:
+            return x_real
+    return fallback_host or "unknown"
+
+
+def extract_client_ip(request: Request) -> str:
+    return extract_client_ip_from_headers(
+        request.headers,
+        request.client.host if request.client else None,
+    )
+
+
+def extract_ws_client_ip(websocket: WebSocket) -> str:
+    return extract_client_ip_from_headers(
+        websocket.headers,
+        websocket.client.host if websocket.client else None,
+    )
 
 
 def generate_pairing_code(length: int = 8) -> str:

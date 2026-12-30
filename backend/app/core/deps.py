@@ -6,13 +6,17 @@ from fastapi import Depends, Request
 
 from app.core.config import Settings, get_settings
 from app.core.redis_store import RedisStore
-from app.core.repository import DatabaseRepository, InMemoryRepository
+from app.core.repository import DatabaseRepository, InMemoryRepository, RedisRepository
 from app.core.storage import ObjectStorageService, S3StorageService
 
 
-def build_repository(settings: Settings) -> DatabaseRepository:
-    # Ephemeral in-memory metadata only — no database history or setup required.
+def build_repository(
+    settings: Settings,
+    redis_store: RedisStore | None = None,
+) -> DatabaseRepository:
     _ = settings
+    if redis_store is not None and redis_store.redis_client is not None:
+        return RedisRepository(redis_store.redis_client)
     return InMemoryRepository()
 
 

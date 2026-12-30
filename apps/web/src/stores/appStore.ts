@@ -16,6 +16,21 @@ export interface PairedPeerInfo {
   platform: string;
 }
 
+export interface BeamMessage {
+  id: string;
+  direction: "sent" | "received";
+  text: string;
+  sentAt: string;
+  isUrl: boolean;
+}
+
+export interface SessionStats {
+  filesSent: number;
+  filesReceived: number;
+  bytesSent: number;
+  bytesReceived: number;
+}
+
 export interface IncomingPairingPrompt {
   sessionId: string;
   peerDeviceId: string;
@@ -62,6 +77,10 @@ interface AppState {
   connectionError: string | null;
   connectionTransport: TransportMode | null;
   saveDirectoryName: string | null;
+  autoAcceptIncoming: boolean;
+  soundEnabled: boolean;
+  beamMessages: BeamMessage[];
+  sessionStats: SessionStats;
   activeTransfers: Record<string, TransferProgressSnapshot>;
   transferHistory: TransferRecord[];
   shareLinks: ShareLinkRecord[];
@@ -86,6 +105,12 @@ interface AppState {
   setConnectionError: (error: string | null) => void;
   setConnectionTransport: (mode: TransportMode | null) => void;
   setSaveDirectoryName: (name: string | null) => void;
+  setAutoAcceptIncoming: (enabled: boolean) => void;
+  setSoundEnabled: (enabled: boolean) => void;
+  addBeamMessage: (msg: BeamMessage) => void;
+  clearBeamMessages: () => void;
+  recordSentStats: (files: number, bytes: number) => void;
+  recordReceivedStats: (files: number, bytes: number) => void;
   upsertTransferSnapshot: (snap: TransferProgressSnapshot) => void;
   removeTransferSnapshot: (transferId: string) => void;
   clearFinishedTransfers: () => void;
@@ -108,6 +133,16 @@ interface AppState {
 
 const TOKEN_STORAGE_KEY = "droplink.access_token";
 const USER_STORAGE_KEY = "droplink.user_meta";
+const SOUND_STORAGE_KEY = "droplink.sound_enabled";
+
+function loadInitialSound(): boolean {
+  try {
+    const raw = localStorage.getItem(SOUND_STORAGE_KEY);
+    return raw === null ? true : raw === "true";
+  } catch {
+    return true;
+  }
+}
 
 function loadInitialAuth(): { token: string | null; userId: string | null; email: string | null } {
   const token = sessionStorage.getItem(TOKEN_STORAGE_KEY);
@@ -137,6 +172,10 @@ export const useAppStore = create<AppState>((set) => ({
   connectionError: null,
   connectionTransport: null,
   saveDirectoryName: null,
+  autoAcceptIncoming: false,
+  soundEnabled: loadInitialSound(),
+  beamMessages: [],
+  sessionStats: { filesSent: 0, filesReceived: 0, bytesSent: 0, bytesReceived: 0 },
   activeTransfers: {},
   transferHistory: [],
   shareLinks: [],
@@ -171,6 +210,36 @@ export const useAppStore = create<AppState>((set) => ({
   setConnectionError: (connectionError) => set({ connectionError }),
   setConnectionTransport: (connectionTransport) => set({ connectionTransport }),
   setSaveDirectoryName: (saveDirectoryName) => set({ saveDirectoryName }),
+  setAutoAcceptIncoming: (autoAcceptIncoming) => set({ autoAcceptIncoming }),
+  setSoundEnabled: (soundEnabled) => {
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, String(soundEnabled));
+    } catch {
+      // ignore storage failure
+    }
+    set({ soundEnabled });
+  },
+  addBeamMessage: (msg) =>
+    set((state) => ({
+      beamMessages: [msg, ...state.beamMessages].slice(0, 100),
+    })),
+  clearBeamMessages: () => set({ beamMessages: [] }),
+  recordSentStats: (files, bytes) =>
+    set((state) => ({
+      sessionStats: {
+        ...state.sessionStats,
+        filesSent: state.sessionStats.filesSent + files,
+        bytesSent: state.sessionStats.bytesSent + bytes,
+      },
+    })),
+  recordReceivedStats: (files, bytes) =>
+    set((state) => ({
+      sessionStats: {
+        ...state.sessionStats,
+        filesReceived: state.sessionStats.filesReceived + files,
+        bytesReceived: state.sessionStats.bytesReceived + bytes,
+      },
+    })),
   upsertTransferSnapshot: (snap) =>
     set((state) => ({
       activeTransfers: {
@@ -235,6 +304,9 @@ export const useAppStore = create<AppState>((set) => ({
       devices: [],
       activeSession: null,
       pairedPeer: null,
+      autoAcceptIncoming: false,
+      beamMessages: [],
+      sessionStats: { filesSent: 0, filesReceived: 0, bytesSent: 0, bytesReceived: 0 },
       wsConnected: false,
       connectionTransport: null,
       pendingPairingPrompt: null,

@@ -37,7 +37,7 @@ test.describe("DropLink Simple Direct Sharing", () => {
       payload[i] = (i * 19 + 5) & 0xff;
     }
 
-    await alicePage.locator("input[type='file']").setInputFiles({
+    await alicePage.locator("input[type='file']").first().setInputFiles({
       name: "wifi-drop.bin",
       mimeType: "application/octet-stream",
       buffer: payload,
@@ -62,7 +62,7 @@ test.describe("DropLink Simple Direct Sharing", () => {
 
     // 7. Bob sends a reply file back to Alice over the same paired connection
     const replyPayload = Buffer.from("reply-from-bob-verified");
-    await bobPage.locator("input[type='file']").setInputFiles({
+    await bobPage.locator("input[type='file']").first().setInputFiles({
       name: "reply.txt",
       mimeType: "text/plain",
       buffer: replyPayload,
@@ -73,6 +73,41 @@ test.describe("DropLink Simple Direct Sharing", () => {
 
     await expect(alicePage.getByText("reply.txt")).toBeVisible({ timeout: 15_000 });
     await expect(alicePage.getByText("SHA-256 matched")).toBeVisible();
+
+    // 7b. Instant Text & Link Beam over WebRTC sideband
+    await alicePage
+      .getByPlaceholder(/Beam a URL, Wi-Fi password/i)
+      .fill("https://example.com/droplink-test");
+    await alicePage.getByRole("button", { name: /^Beam$/i }).click();
+    await expect(bobPage.getByText("https://example.com/droplink-test")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(bobPage.getByRole("link", { name: "Open" })).toBeVisible();
+
+    // 7c. Auto-accept + File Preview + Download .zip bundle
+    await bobPage.getByRole("button", { name: /Auto-accept/i }).click();
+    await alicePage.locator("input[type='file']").first().setInputFiles({
+      name: "auto-note.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("instant-auto-accepted-content"),
+    });
+    await expect(bobPage.getByText("auto-note.txt")).toBeVisible({ timeout: 15_000 });
+    await bobPage.getByRole("button", { name: "Preview auto-note.txt" }).click();
+    await expect(bobPage.getByText("instant-auto-accepted-content")).toBeVisible({
+      timeout: 10_000,
+    });
+    await bobPage.getByRole("button", { name: "Close preview" }).click();
+
+    const zipDownloadPromise = bobPage.waitForEvent("download");
+    await bobPage.getByRole("button", { name: /Download \.zip/i }).click();
+    const zipDownload = await zipDownloadPromise;
+    const zipStream = await zipDownload.createReadStream();
+    const zipChunks: Buffer[] = [];
+    for await (const c of zipStream) {
+      zipChunks.push(Buffer.from(c));
+    }
+    const zipBuf = Buffer.concat(zipChunks);
+    expect(zipBuf.subarray(0, 2).toString()).toBe("PK");
 
     // 8. Disconnect returns Alice cleanly to pairing mode
     await alicePage.getByRole("button", { name: /Disconnect/i }).click();
