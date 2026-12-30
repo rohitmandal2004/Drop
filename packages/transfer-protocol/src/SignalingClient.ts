@@ -19,6 +19,7 @@ export interface SignalingClientOptions {
   createWebSocket?: (url: string) => WebSocketLike;
   heartbeatIntervalMs?: number;
   maxReconnectDelayMs?: number;
+  onConnectionChange?: (connected: boolean) => void;
 }
 
 const WS_OPEN = 1;
@@ -78,6 +79,7 @@ export class SignalingClient {
         this.reconnectAttempts = 0;
         this.startHeartbeat();
         this.flushQueue();
+        this.options.onConnectionChange?.(true);
         if (!settled) {
           settled = true;
           resolve();
@@ -104,6 +106,7 @@ export class SignalingClient {
       socket.onclose = () => {
         this.stopHeartbeat();
         this.ws = null;
+        this.options.onConnectionChange?.(false);
         if (!settled) {
           settled = true;
           reject(new Error("Signaling WebSocket closed before open"));
@@ -142,6 +145,7 @@ export class SignalingClient {
       this.ws.close(1000, "client_disconnect");
       this.ws = null;
     }
+    this.options.onConnectionChange?.(false);
   }
 
   private dispatch(envelope: SignalingEnvelope): void {

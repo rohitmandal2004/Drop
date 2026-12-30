@@ -18,6 +18,7 @@ import {
   User,
 } from "lucide-react";
 import { formatBytes } from "@droplink/design-system";
+import { DropLinkLogo } from "./DropLinkLogo";
 import { droplinkRuntime } from "../lib/droplinkRuntime";
 import { supabase } from "../lib/supabase";
 import { useAppStore } from "../stores/appStore";
@@ -74,8 +75,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside className="w-full md:w-60 shrink-0 bg-[#191D19] border-b md:border-b-0 md:border-r border-[#303730] flex flex-col">
         <div className="px-5 py-4 border-b border-[#303730] flex items-center justify-between">
           <NavLink to="/dashboard" className="flex items-center gap-2.5">
-            <div className="w-2.5 h-2.5 rounded-sm bg-[#B8F36B]" />
-            <span className="font-semibold tracking-tight text-[#F4F6F0]">DropLink</span>
+            <DropLinkLogo size={26} />
           </NavLink>
           <span
             className={`text-[11px] font-mono px-2 py-0.5 rounded border ${

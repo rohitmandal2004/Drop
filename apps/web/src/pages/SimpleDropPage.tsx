@@ -1,4 +1,15 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   Camera,
@@ -6,44 +17,120 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  File as FileIcon,
+  FileArchive,
+  FileAudio,
+  FileImage,
+  FileText,
+  FileVideo,
+  FolderOpen,
   Laptop,
+  Link2,
+  Loader2,
+  Pencil,
   QrCode,
+  RefreshCw,
   Send,
+  ShieldCheck,
   Smartphone,
+  Trash2,
+  Unplug,
   UploadCloud,
   Wifi,
+  X,
 } from "lucide-react";
 import { formatBytes } from "@droplink/design-system";
-import { QrScannerModal } from "../components/QrScannerModal";
+import { DropLinkLogo } from "../components/DropLinkLogo";
 import { TransferCard } from "../components/TransferCard";
-import { apiClient, droplinkRuntime } from "../lib/droplinkRuntime";
+import { apiClient, droplinkRuntime, PUBLIC_APP_URL } from "../lib/droplinkRuntime";
 import { useAppStore } from "../stores/appStore";
 
-export function SimpleDropPage() {
+const QrScannerModal = lazy(() =>
+  import("../components/QrScannerModal").then((m) => ({ default: m.QrScannerModal }))
+);
+
+interface SimpleDropPageProps {
+  onRetryConnect?: () => Promise<void>;
+}
+
+function renderFileTypeIcon(name: string, mimeType?: string) {
+  const mime = mimeType ?? "";
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  if (mime.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext)) {
+    return <FileImage className="w-4 h-4 text-[#B8F36B] shrink-0" />;
+  }
+  if (mime.startsWith("video/") || ["mp4", "webm", "mov", "mkv"].includes(ext)) {
+    return <FileVideo className="w-4 h-4 text-[#B8F36B] shrink-0" />;
+  }
+  if (mime.startsWith("audio/") || ["mp3", "wav", "flac", "ogg", "m4a"].includes(ext)) {
+    return <FileAudio className="w-4 h-4 text-[#B8F36B] shrink-0" />;
+  }
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) {
+    return <FileArchive className="w-4 h-4 text-[#B8F36B] shrink-0" />;
+  }
+  if (mime.startsWith("text/") || ["pdf", "doc", "docx", "txt", "md", "csv", "json"].includes(ext)) {
+    return <FileText className="w-4 h-4 text-[#B8F36B] shrink-0" />;
+  }
+  return <FileIcon className="w-4 h-4 text-[#B8F36B] shrink-0" />;
+}
+
+function formatCountdown(seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const {
     currentDevice,
     nearbyDevices,
     activeSession,
+    pairedPeer,
     wsConnected,
+    serverWaking,
+    connectionError,
     connectionTransport,
+    saveDirectoryName,
     activeTransfers,
     receivedFiles,
     pendingPairingPrompt,
     pendingTransferPrompt,
+    pendingCloudConsent,
     statusBanner,
     setActiveSession,
     setPendingTransferPrompt,
+    setPendingCloudConsent,
     setStatusBanner,
+    removeTransferSnapshot,
+    clearFinishedTransfers,
+    clearReceivedFiles,
   } = useAppStore();
 
   const [codeInput, setCodeInput] = useState("");
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [windowDragging, setWindowDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [invitingDeviceId, setInvitingDeviceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [cloudEncryptE2ee, setCloudEncryptE2ee] = useState(true);
+  const [ttlRemainingSec, setTtlRemainingSec] = useState<number | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoJoinedRef = useRef(false);
+  const dragCounterRef = useRef(0);
+
+  const isPaired = activeSession?.status === "paired";
+  const isPendingApproval = activeSession?.status === "pending_approval";
+  const supportsSaveFolder =
+    typeof window !== "undefined" &&
+    "showDirectoryPicker" in (window as unknown as Record<string, unknown>);
 
   // Auto-generate a QR pairing session as soon as the device connects
   useEffect(() => {
@@ -57,6 +144,35 @@ export function SimpleDropPage() {
       .catch(() => {});
   }, [currentDevice, wsConnected, activeSession, setActiveSession]);
 
+  // Live QR countdown & auto-refresh when an open QR session expires
+  useEffect(() => {
+    if (!activeSession?.expiresAt || activeSession.status !== "open") {
+      setTtlRemainingSec(null);
+      return;
+    }
+    const expiresMs = new Date(activeSession.expiresAt).getTime();
+    if (!Number.isFinite(expiresMs)) return;
+
+    const update = () => {
+      const rem = Math.ceil((expiresMs - Date.now()) / 1000);
+      if (rem <= 0) {
+        setTtlRemainingSec(0);
+        if (currentDevice && wsConnected) {
+          void apiClient
+            .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
+            .then(setActiveSession)
+            .catch(() => {});
+        }
+      } else {
+        setTtlRemainingSec(rem);
+      }
+    };
+
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeSession?.id, activeSession?.expiresAt, activeSession?.status, currentDevice, wsConnected, setActiveSession]);
+
   // If opened by scanning a QR code with the phone's native Camera (`?pair=...`), auto-join
   useEffect(() => {
     if (!currentDevice || !wsConnected || autoJoinedRef.current) return;
@@ -69,6 +185,114 @@ export function SimpleDropPage() {
       setError(err instanceof Error ? err.message : "Failed to join QR session");
     });
   }, [currentDevice, wsConnected]);
+
+  const handleSendFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      setError(null);
+      if (!activeSession || activeSession.status !== "paired") {
+        setError("Connect to a device first (tap a device on Same Wi-Fi or scan a QR code).");
+        return;
+      }
+      try {
+        await droplinkRuntime.sendFilesToSession(files);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Transfer failed");
+      }
+    },
+    [activeSession]
+  );
+
+  // Window-wide drag & drop overlay + Ctrl+V paste-to-send
+  useEffect(() => {
+    const hasFiles = (dt: DataTransfer | null) =>
+      Boolean(dt && Array.from(dt.types).includes("Files"));
+
+    const onDragEnter = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragCounterRef.current += 1;
+      setWindowDragging(true);
+    };
+    const onDragOver = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+    };
+    const onDragLeave = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+      if (dragCounterRef.current === 0) {
+        setWindowDragging(false);
+      }
+    };
+    const onWindowDrop = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragCounterRef.current = 0;
+      setWindowDragging(false);
+      setDragging(false);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      void handleSendFiles(files);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleSendFiles(files);
+      }
+    };
+
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onWindowDrop);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onWindowDrop);
+      window.removeEventListener("paste", onPaste);
+    };
+  }, [handleSendFiles]);
+
+  // Escape key closes active confirmation modals safely
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pendingCloudConsent) {
+        pendingCloudConsent.resolve({ approved: false, encryptE2ee: cloudEncryptE2ee });
+        setPendingCloudConsent(null);
+      } else if (pendingTransferPrompt) {
+        pendingTransferPrompt.resolve(false);
+        setPendingTransferPrompt(null);
+      } else if (pendingPairingPrompt) {
+        void droplinkRuntime.approvePairing(
+          pendingPairingPrompt.sessionId,
+          pendingPairingPrompt.peerDeviceId,
+          false
+        );
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    pendingCloudConsent,
+    pendingTransferPrompt,
+    pendingPairingPrompt,
+    cloudEncryptE2ee,
+    setPendingCloudConsent,
+    setPendingTransferPrompt,
+  ]);
 
   const handleJoinSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -85,25 +309,65 @@ export function SimpleDropPage() {
     }
   };
 
-  const handleScanDetected = (value: string) => {
+  const handleScanDetected = useCallback((value: string) => {
     setScannerOpen(false);
     setError(null);
     void droplinkRuntime.joinWithQrOrCode(value).catch((err) => {
       setError(err instanceof Error ? err.message : "QR code invalid or expired");
     });
+  }, []);
+
+  const handleInviteDevice = async (deviceId: string) => {
+    setError(null);
+    setInvitingDeviceId(deviceId);
+    try {
+      await droplinkRuntime.inviteNearbyDevice(deviceId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to invite device");
+    } finally {
+      setInvitingDeviceId(null);
+    }
   };
 
-  const handleSendFiles = async (files: File[]) => {
-    if (files.length === 0) return;
+  const handleSaveRename = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = nameDraft.trim();
+    if (!trimmed) return;
+    setRenaming(true);
     setError(null);
-    if (!activeSession || activeSession.status !== "paired") {
-      setError("Connect to a device first (tap a device on Same Wi-Fi or scan QR code).");
-      return;
-    }
     try {
-      await droplinkRuntime.sendFilesToSession(files);
+      await droplinkRuntime.renameDevice(trimmed);
+      setEditingName(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Transfer failed");
+      setError(err instanceof Error ? err.message : "Failed to update device name");
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const handlePickSaveFolder = async () => {
+    try {
+      if (saveDirectoryName) {
+        droplinkRuntime.clearPreferredSaveDirectory();
+        return;
+      }
+      await droplinkRuntime.setPreferredSaveDirectory();
+    } catch (err) {
+      if (err instanceof Error && err.name !== "AbortError") {
+        setError(err.message);
+      }
+    }
+  };
+
+  const handleSaveAllReceived = () => {
+    for (const file of receivedFiles) {
+      if (!file.downloadUrl) continue;
+      const a = document.createElement("a");
+      a.href = file.downloadUrl;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
     }
   };
 
@@ -115,46 +379,114 @@ export function SimpleDropPage() {
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
     setDragging(false);
+    setWindowDragging(false);
     const files = Array.from(e.dataTransfer.files);
     void handleSendFiles(files);
   };
 
+  const appOrigin = (PUBLIC_APP_URL || window.location.origin).replace(/\/+$/, "");
   const qrUrl = activeSession?.qrToken
-    ? `${window.location.origin}/?pair=${encodeURIComponent(activeSession.qrToken)}`
+    ? `${appOrigin}/?pair=${encodeURIComponent(activeSession.qrToken)}`
     : "";
 
-  const isPaired = activeSession?.status === "paired";
-  const transferList = Object.values(activeTransfers);
+  const transferList = useMemo(() => Object.values(activeTransfers), [activeTransfers]);
+  const hasFinishedTransfers = transferList.some(
+    (t) => t.status === "completed" || t.status === "failed" || t.status === "cancelled"
+  );
+  const downloadableReceivedCount = receivedFiles.filter((f) => Boolean(f.downloadUrl)).length;
 
   return (
     <div className="min-h-screen bg-[#101210] text-[#F4F6F0] flex flex-col">
-      {/* Minimal Header */}
-      <header className="border-b border-[#303730] bg-[#191D19]/80">
-        <div className="max-w-5xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-2.5 h-2.5 rounded-sm bg-[#B8F36B]" />
-            <span className="font-semibold tracking-tight">DropLink</span>
-            <span className="hidden sm:inline text-xs text-[#92998F]">
+      {/* Window-wide drop overlay */}
+      {windowDragging && (
+        <div className="fixed inset-0 z-40 bg-[#101210]/85 backdrop-blur-xs border-2 border-dashed border-[#B8F36B] m-3 rounded-2xl flex items-center justify-center pointer-events-none">
+          <div className="text-center space-y-2 px-6">
+            <UploadCloud className="w-10 h-10 text-[#B8F36B] mx-auto" />
+            <p className="text-base font-semibold">
+              {isPaired ? "Drop to send immediately" : "Connect to a device first to send"}
+            </p>
+            <p className="text-xs text-[#9AA297]">
+              Direct peer-to-peer transfer with SHA-256 verification
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="border-b border-[#303730] bg-[#191D19]/90 sticky top-0 z-30 backdrop-blur-xs">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <DropLinkLogo size={30} connected={isPaired} />
+            <span className="hidden md:inline text-xs text-[#9AA297]">
               · Direct device-to-device sharing
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs">
-            {currentDevice && (
-              <span className="hidden sm:inline text-[#92998F]">{currentDevice.name}</span>
+          <div className="flex items-center gap-2 text-xs">
+            {currentDevice && !editingName && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNameDraft(currentDevice.name);
+                  setEditingName(true);
+                }}
+                title="Rename this device"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#424B42] transition-colors max-w-[180px]"
+              >
+                <span className="truncate">{currentDevice.name}</span>
+                <Pencil className="w-3 h-3 text-[#9AA297] shrink-0" />
+              </button>
             )}
+
+            {editingName && (
+              <form onSubmit={(e) => void handleSaveRename(e)} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={40}
+                  autoFocus
+                  aria-label="Device name"
+                  className="w-36 rounded-md bg-[#101210] border border-[#B8F36B] px-2 py-1 text-xs focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={renaming || !nameDraft.trim()}
+                  className="px-2 py-1 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs disabled:opacity-50"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingName(false)}
+                  aria-label="Cancel rename"
+                  className="p-1 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+
             <span
-              className={`font-mono px-2 py-0.5 rounded border ${
+              className={`inline-flex items-center gap-1.5 font-mono px-2.5 py-1 rounded-md border text-[11px] ${
                 wsConnected
                   ? "border-[#75D69A]/40 text-[#75D69A] bg-[#75D69A]/10"
-                  : "border-[#303730] text-[#92998F] bg-[#202520]"
+                  : "border-[#303730] text-[#9AA297] bg-[#202520]"
               }`}
             >
-              {wsConnected ? "ONLINE" : "CONNECTING"}
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  wsConnected ? "bg-[#75D69A]" : "bg-[#E8C568] animate-pulse"
+                }`}
+              />
+              <span>{wsConnected ? "ONLINE" : "CONNECTING"}</span>
             </span>
+
             {isPaired && (
-              <span className="font-mono px-2 py-0.5 rounded bg-[#B8F36B]/15 border border-[#B8F36B]/40 text-[#B8F36B] uppercase">
+              <span className="font-mono px-2.5 py-1 rounded-md bg-[#B8F36B]/15 border border-[#B8F36B]/40 text-[#B8F36B] uppercase text-[11px]">
                 {connectionTransport ?? "PAIRED"}
               </span>
             )}
@@ -162,15 +494,45 @@ export function SimpleDropPage() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-5 py-6 space-y-6">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Cold-start / connection recovery banner */}
+        {!wsConnected && (serverWaking || connectionError) && (
+          <div className="px-4 py-3 rounded-xl border border-[#E8C568]/40 bg-[#E8C568]/10 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {!connectionError && (
+                <Loader2 className="w-4 h-4 text-[#E8C568] animate-spin shrink-0" />
+              )}
+              <span className="text-[#F4F6F0]">
+                {connectionError
+                  ? `Signaling unavailable: ${connectionError}`
+                  : "Waking up signaling server (free tier containers can take 30–50s on first open)..."}
+              </span>
+            </div>
+            {onRetryConnect && (
+              <button
+                type="button"
+                onClick={() => void onRetryConnect()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Status or error banner */}
         {(statusBanner || error) && (
           <div
-            className={`px-4 py-2.5 rounded-lg border text-xs flex items-center justify-between ${
+            role="status"
+            className={`px-4 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-4 ${
               error
                 ? "bg-[#FF7474]/10 border-[#FF7474]/40 text-[#FF7474]"
                 : statusBanner?.kind === "success"
                 ? "bg-[#75D69A]/10 border-[#75D69A]/40 text-[#75D69A]"
-                : "bg-[#202520] border-[#303730] text-[#F4F6F0]"
+                : statusBanner?.kind === "error"
+                ? "bg-[#FF7474]/10 border-[#FF7474]/40 text-[#FF7474]"
+                : "bg-[#191D19] border-[#303730] text-[#F4F6F0]"
             }`}
           >
             <span>{error ?? statusBanner?.message}</span>
@@ -180,151 +542,284 @@ export function SimpleDropPage() {
                 setError(null);
                 setStatusBanner(null);
               }}
-              className="ml-4 underline opacity-80 hover:opacity-100"
+              className="shrink-0 underline opacity-80 hover:opacity-100"
             >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* Step 1: Connect Device (Same Wi-Fi OR QR Code) */}
-        <div className="grid md:grid-cols-2 gap-5">
-          {/* Same Wi-Fi / LAN Auto-Discovery */}
-          <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Wifi className="w-4 h-4 text-[#B8F36B]" />
-                <h2 className="text-sm font-semibold">Devices on Same Wi-Fi</h2>
+        {/* Connected Peer Banner (replaces pairing clutter once paired) */}
+        {isPaired ? (
+          <section className="bg-[#191D19] border border-[#B8F36B]/40 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-lg bg-[#B8F36B]/15 border border-[#B8F36B]/30 flex items-center justify-center shrink-0">
+                {pairedPeer?.platform === "android" || pairedPeer?.platform === "ios" ? (
+                  <Smartphone className="w-5 h-5 text-[#B8F36B]" />
+                ) : (
+                  <Laptop className="w-5 h-5 text-[#B8F36B]" />
+                )}
               </div>
-              <span className="text-[11px] font-mono text-[#92998F]">
-                {nearbyDevices.length} nearby
-              </span>
-            </div>
-
-            {nearbyDevices.length === 0 ? (
-              <div className="p-6 rounded-lg bg-[#202520] border border-[#303730] text-center space-y-1.5">
-                <p className="text-xs text-[#F4F6F0]">Looking for nearby devices...</p>
-                <p className="text-[11px] text-[#92998F]">
-                  Open DropLink on another phone or computer on the same Wi-Fi, or scan the QR
-                  code.
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-sm font-semibold truncate">
+                    {pairedPeer?.name ?? "Connected Device"}
+                  </h2>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] border border-[#75D69A]/30">
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>
+                      {connectionTransport === "turn"
+                        ? "TURN Relay"
+                        : connectionTransport === "p2p"
+                        ? "P2P Direct"
+                        : "Paired"}
+                    </span>
+                  </span>
+                </div>
+                <p className="text-xs text-[#9AA297] mt-0.5">
+                  Ready to send and receive files directly over WebRTC.
                 </p>
               </div>
-            ) : (
-              <div className="space-y-2">
-                {nearbyDevices.map((dev) => (
-                  <button
-                    key={dev.deviceId}
-                    type="button"
-                    onClick={() => void droplinkRuntime.inviteNearbyDevice(dev.deviceId)}
-                    className="w-full p-3 rounded-lg bg-[#202520] border border-[#303730] hover:border-[#B8F36B] flex items-center justify-between text-left transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {dev.platform === "android" ? (
-                        <Smartphone className="w-4 h-4 text-[#B8F36B] shrink-0" />
-                      ) : (
-                        <Laptop className="w-4 h-4 text-[#B8F36B] shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium truncate">{dev.name}</p>
-                        <p className="text-[11px] font-mono text-[#92998F] uppercase">
-                          {dev.platform} · Click to pair
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-xs font-semibold text-[#B8F36B] shrink-0">Connect</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* QR Code & Camera Scanner */}
-          <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <QrCode className="w-4 h-4 text-[#B8F36B]" />
-                <h2 className="text-sm font-semibold">Pair via QR or Code</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setScannerOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684]"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>Scan QR</span>
-              </button>
             </div>
 
-            {activeSession?.pairingCode ? (
-              <div className="flex items-center gap-4 p-3.5 rounded-lg bg-[#202520] border border-[#303730]">
-                {qrUrl && (
-                  <div className="p-2 bg-[#F4F6F0] rounded-md shrink-0">
-                    <QRCodeSVG value={qrUrl} size={96} />
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {supportsSaveFolder && (
+                <button
+                  type="button"
+                  onClick={() => void handlePickSaveFolder()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium border transition-colors ${
+                    saveDirectoryName
+                      ? "bg-[#B8F36B]/10 border-[#B8F36B]/40 text-[#B8F36B]"
+                      : "bg-[#202520] border-[#303730] text-[#F4F6F0] hover:border-[#424B42]"
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>
+                    {saveDirectoryName ? `Saving to: ${saveDirectoryName}` : "Save to Folder"}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => droplinkRuntime.disconnectSession()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#FF7474]/60 hover:text-[#FF7474] transition-colors"
+              >
+                <Unplug className="w-3.5 h-3.5" />
+                <span>Disconnect</span>
+              </button>
+            </div>
+          </section>
+        ) : (
+          /* Step 1: Connect Device (Same Wi-Fi OR QR Code) */
+          <div className="grid md:grid-cols-2 gap-5">
+            {/* Same Wi-Fi / LAN Auto-Discovery */}
+            <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Wifi className={`w-4 h-4 text-[#B8F36B] ${wsConnected ? "" : "opacity-50"}`} />
+                    <h2 className="text-sm font-semibold">Devices on Same Wi-Fi</h2>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#9AA297] tabular-nums">
+                    {nearbyDevices.length} nearby
+                  </span>
+                </div>
+
+                {nearbyDevices.length === 0 ? (
+                  <div className="p-6 rounded-lg bg-[#202520] border border-[#303730] text-center space-y-2">
+                    <div className="w-8 h-8 rounded-full bg-[#191D19] border border-[#303730] flex items-center justify-center mx-auto">
+                      <Wifi className="w-4 h-4 text-[#B8F36B] animate-pulse" />
+                    </div>
+                    <p className="text-xs font-medium text-[#F4F6F0]">
+                      Looking for nearby devices...
+                    </p>
+                    <p className="text-[11px] text-[#9AA297] leading-relaxed max-w-xs mx-auto">
+                      Open DropLink on another phone or computer on the same Wi-Fi, or pair across
+                      networks with the QR code.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {nearbyDevices.map((dev) => {
+                      const isInviting = invitingDeviceId === dev.deviceId;
+                      return (
+                        <button
+                          key={dev.deviceId}
+                          type="button"
+                          disabled={Boolean(invitingDeviceId) || isPendingApproval}
+                          onClick={() => void handleInviteDevice(dev.deviceId)}
+                          className="w-full p-3 rounded-lg bg-[#202520] border border-[#303730] hover:border-[#B8F36B] disabled:opacity-60 flex items-center justify-between text-left transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-8 h-8 rounded-md bg-[#191D19] border border-[#303730] flex items-center justify-center shrink-0">
+                              {dev.platform === "android" ? (
+                                <Smartphone className="w-4 h-4 text-[#B8F36B]" />
+                              ) : (
+                                <Laptop className="w-4 h-4 text-[#B8F36B]" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium truncate">{dev.name}</p>
+                              <p className="text-[11px] font-mono text-[#9AA297] uppercase">
+                                {dev.platform} · Tap to pair
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-xs font-semibold text-[#B8F36B] shrink-0 pl-3 inline-flex items-center gap-1">
+                            {isInviting ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Connecting</span>
+                              </>
+                            ) : (
+                              "Connect"
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
-                <div className="space-y-1.5 min-w-0">
-                  <p className="text-[11px] text-[#92998F]">Scan QR or enter code on other device</p>
-                  <div className="flex items-center gap-2">
-                    <span
-                      data-testid="pairing-code-value"
-                      className="text-lg font-mono font-semibold tracking-widest text-[#B8F36B]"
-                    >
-                      {activeSession.pairingCode}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(activeSession.pairingCode ?? "");
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 1500);
-                      }}
-                      className="p-1 rounded border border-[#303730] text-[#92998F] hover:text-[#F4F6F0]"
-                    >
-                      {copied ? (
-                        <Check className="w-3.5 h-3.5 text-[#75D69A]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
+              </div>
+
+              {isPendingApproval && (
+                <div className="px-3 py-2 rounded-lg bg-[#202520] border border-[#B8F36B]/30 text-xs text-[#9AA297] flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 text-[#B8F36B] animate-spin shrink-0" />
+                    <span>Waiting for peer to tap Approve...</span>
+                  </span>
                   <button
                     type="button"
-                    onClick={() =>
-                      currentDevice &&
-                      void apiClient
-                        .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
-                        .then(setActiveSession)
-                    }
-                    className="text-[11px] text-[#92998F] hover:text-[#F4F6F0] underline"
+                    onClick={() => droplinkRuntime.disconnectSession()}
+                    className="text-[#F4F6F0] underline shrink-0"
                   >
-                    New QR code
+                    Cancel
                   </button>
                 </div>
-              </div>
-            ) : (
-              <div className="p-5 rounded-lg bg-[#202520] border border-[#303730] text-xs text-[#92998F]">
-                Generating QR invite...
-              </div>
-            )}
+              )}
+            </section>
 
-            <form onSubmit={(e) => void handleJoinSubmit(e)} className="flex gap-2">
-              <input
-                type="text"
-                value={codeInput}
-                onChange={(e) => setCodeInput(e.target.value)}
-                placeholder="Enter 8-char code (e.g. 9X4K2M7P)"
-                className="flex-1 rounded-md bg-[#101210] border border-[#303730] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#B8F36B]"
-              />
-              <button
-                type="submit"
-                disabled={busy || !codeInput.trim()}
-                className="px-4 py-2 rounded-md text-xs font-semibold border border-[#303730] bg-[#202520] hover:border-[#B8F36B] disabled:opacity-50"
-              >
-                Join
-              </button>
-            </form>
-          </section>
-        </div>
+            {/* QR Code & Camera Scanner */}
+            <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <QrCode className="w-4 h-4 text-[#B8F36B]" />
+                  <h2 className="text-sm font-semibold">Pair via QR or Code</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan QR</span>
+                </button>
+              </div>
+
+              {activeSession?.pairingCode ? (
+                <div className="flex flex-col xs:flex-row sm:flex-row items-center gap-4 p-3.5 rounded-lg bg-[#202520] border border-[#303730]">
+                  {qrUrl && (
+                    <div className="p-2 bg-[#F4F6F0] rounded-lg shrink-0">
+                      <QRCodeSVG value={qrUrl} size={96} />
+                    </div>
+                  )}
+                  <div className="space-y-2 min-w-0 flex-1 w-full">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#9AA297]">
+                        Scan QR or enter code on other device
+                      </p>
+                      {ttlRemainingSec !== null && (
+                        <span className="text-[11px] font-mono text-[#9AA297] tabular-nums shrink-0">
+                          {formatCountdown(ttlRemainingSec)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        data-testid="pairing-code-value"
+                        className="text-lg font-mono font-semibold tracking-widest text-[#B8F36B]"
+                      >
+                        {activeSession.pairingCode}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Copy pairing code"
+                        title="Copy code"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(activeSession.pairingCode ?? "");
+                          setCopiedCode(true);
+                          setTimeout(() => setCopiedCode(false), 1500);
+                        }}
+                        className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
+                      >
+                        {copiedCode ? (
+                          <Check className="w-3.5 h-3.5 text-[#75D69A]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {qrUrl && (
+                        <button
+                          type="button"
+                          aria-label="Copy invite link"
+                          title="Copy invite link"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(qrUrl);
+                            setCopiedLink(true);
+                            setTimeout(() => setCopiedLink(false), 1500);
+                          }}
+                          className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
+                        >
+                          {copiedLink ? (
+                            <Check className="w-3.5 h-3.5 text-[#75D69A]" />
+                          ) : (
+                            <Link2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        currentDevice &&
+                        void apiClient
+                          .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
+                          .then(setActiveSession)
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] text-[#9AA297] hover:text-[#F4F6F0] underline"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>New QR code</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-5 rounded-lg bg-[#202520] border border-[#303730] text-xs text-[#9AA297] flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B8F36B]" />
+                  <span>Generating QR invite...</span>
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleJoinSubmit(e)} className="flex gap-2">
+                <input
+                  type="text"
+                  value={codeInput}
+                  onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+                  placeholder="Enter 8-char code (e.g. 9X4K2M7P)"
+                  aria-label="8-character pairing code"
+                  className="flex-1 rounded-md bg-[#101210] border border-[#303730] px-3 py-2 text-xs font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !codeInput.trim()}
+                  className="px-4 py-2 rounded-md text-xs font-semibold border border-[#303730] bg-[#202520] hover:border-[#B8F36B] disabled:opacity-50 transition-colors"
+                >
+                  {busy ? "Joining..." : "Join"}
+                </button>
+              </form>
+            </section>
+          </div>
+        )}
 
         {/* Step 2: Drop & Send Files */}
         <section
@@ -335,12 +830,21 @@ export function SimpleDropPage() {
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
           onClick={() => fileInputRef.current?.click()}
-          className={`rounded-xl border-2 border-dashed p-10 text-center cursor-pointer transition-colors ${
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          role="button"
+          tabIndex={0}
+          aria-label="Choose or drop files to share"
+          className={`rounded-xl border-2 border-dashed p-8 sm:p-12 text-center cursor-pointer transition-colors ${
             dragging
-              ? "border-[#B8F36B] bg-[#B8F36B]/5"
+              ? "border-[#B8F36B] bg-[#B8F36B]/10"
               : isPaired
-              ? "border-[#B8F36B]/60 bg-[#191D19] hover:border-[#B8F36B]"
-              : "border-[#303730] bg-[#191D19] hover:border-[#92998F]"
+              ? "border-[#B8F36B]/60 bg-[#191D19] hover:border-[#B8F36B] hover:bg-[#191D19]/80"
+              : "border-[#303730] bg-[#191D19] hover:border-[#424B42]"
           }`}
         >
           <input
@@ -350,17 +854,19 @@ export function SimpleDropPage() {
             onChange={onFileInput}
             className="hidden"
           />
-          <UploadCloud className="w-8 h-8 text-[#B8F36B] mx-auto mb-2.5" />
-          <p className="text-sm font-medium">
+          <div className="w-12 h-12 rounded-xl bg-[#202520] border border-[#303730] flex items-center justify-center mx-auto mb-3">
+            <UploadCloud className="w-6 h-6 text-[#B8F36B]" />
+          </div>
+          <p className="text-sm sm:text-base font-medium">
             {isPaired
-              ? "Drop files here or click to send immediately"
+              ? "Drop files anywhere, paste an image, or click to send"
               : "Connect to a device above, then drop files here to share"}
           </p>
-          <p className="text-xs text-[#92998F] mt-1">
-            Direct peer-to-peer WebRTC transfer · Nothing stored in any database
+          <p className="text-xs text-[#9AA297] mt-1.5">
+            Direct WebRTC DataChannel · DTLS encrypted · SHA-256 verified · Ctrl+V paste supported
           </p>
-          <div className="mt-4">
-            <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210]">
+          <div className="mt-5">
+            <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors">
               <Send className="w-3.5 h-3.5" />
               <span>Choose Files</span>
             </span>
@@ -372,43 +878,109 @@ export function SimpleDropPage() {
           <div className="grid md:grid-cols-2 gap-5">
             {transferList.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold">Live Transfers</h2>
-                {transferList.map((tr) => (
-                  <TransferCard key={tr.transferId} transfer={tr} />
-                ))}
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold">
+                    Live Transfers ({transferList.length})
+                  </h2>
+                  {hasFinishedTransfers && (
+                    <button
+                      type="button"
+                      onClick={() => clearFinishedTransfers()}
+                      className="text-xs text-[#9AA297] hover:text-[#F4F6F0] transition-colors"
+                    >
+                      Clear finished
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-2.5">
+                  {transferList.map((tr) => (
+                    <TransferCard
+                      key={tr.transferId}
+                      transfer={tr}
+                      onDismiss={() => removeTransferSnapshot(tr.transferId)}
+                    />
+                  ))}
+                </div>
               </section>
             )}
 
             {receivedFiles.length > 0 && (
               <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-3">
-                <h2 className="text-sm font-semibold">Received Files</h2>
-                <div className="space-y-2">
-                  {receivedFiles.map((file) => (
-                    <div
-                      key={file.fileId}
-                      className="p-3 rounded-lg bg-[#202520] border border-[#303730] flex items-center justify-between gap-3"
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold">
+                    Received Files ({receivedFiles.length})
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    {downloadableReceivedCount > 1 && (
+                      <button
+                        type="button"
+                        onClick={handleSaveAllReceived}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Save All</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => clearReceivedFiles()}
+                      aria-label="Clear received files"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs text-[#9AA297] hover:text-[#F4F6F0] border border-[#303730] bg-[#202520] transition-colors"
                     >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium truncate">{file.name}</p>
-                        <p className="text-[11px] font-mono text-[#75D69A] flex items-center gap-1 mt-0.5">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>
-                            {formatBytes(file.sizeBytes)} · {file.sha256}
-                          </span>
-                        </p>
+                      <Trash2 className="w-3 h-3" />
+                      <span>Clear</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {receivedFiles.map((file) => {
+                    const isImage =
+                      Boolean(file.downloadUrl) &&
+                      (file.mimeType?.startsWith("image/") ?? false);
+                    return (
+                      <div
+                        key={file.fileId}
+                        className="p-3 rounded-lg bg-[#202520] border border-[#303730] flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {isImage ? (
+                            <img
+                              src={file.downloadUrl}
+                              alt={file.name}
+                              className="w-10 h-10 rounded-md object-cover border border-[#303730] shrink-0 bg-[#101210]"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-md bg-[#191D19] border border-[#303730] flex items-center justify-center shrink-0">
+                              {renderFileTypeIcon(file.name, file.mimeType)}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium truncate">{file.name}</p>
+                            <p
+                              className={`text-[11px] font-mono flex items-center gap-1 mt-0.5 tabular-nums ${
+                                file.verified ? "text-[#75D69A]" : "text-[#FF7474]"
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {formatBytes(file.sizeBytes)} · {file.sha256}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                        {file.downloadUrl && (
+                          <a
+                            href={file.downloadUrl}
+                            download={file.name}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors shrink-0"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Save</span>
+                          </a>
+                        )}
                       </div>
-                      {file.downloadUrl && (
-                        <a
-                          href={file.downloadUrl}
-                          download={file.name}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-xs font-semibold bg-[#B8F36B] text-[#101210] shrink-0"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Save</span>
-                        </a>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -416,18 +988,29 @@ export function SimpleDropPage() {
         )}
       </main>
 
-      <QrScannerModal
-        open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onDetected={handleScanDetected}
-      />
+      {scannerOpen && (
+        <Suspense fallback={null}>
+          <QrScannerModal
+            open={scannerOpen}
+            onClose={() => setScannerOpen(false)}
+            onDetected={handleScanDetected}
+          />
+        </Suspense>
+      )}
 
       {/* Receiver Pairing Approval Modal */}
       {pendingPairingPrompt && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-lg p-6 space-y-4">
-            <h2 className="text-base font-semibold">Accept Device Connection?</h2>
-            <p className="text-xs text-[#92998F]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pairing-prompt-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 id="pairing-prompt-title" className="text-base font-semibold">
+              Accept Device Connection?
+            </h2>
+            <p className="text-xs text-[#9AA297] leading-relaxed">
               <strong className="text-[#F4F6F0]">{pendingPairingPrompt.peerDeviceName}</strong> (
               {pendingPairingPrompt.peerPlatform}) wants to connect and share files with you.
             </p>
@@ -441,7 +1024,7 @@ export function SimpleDropPage() {
                     false
                   )
                 }
-                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474]"
+                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
               >
                 Decline
               </button>
@@ -454,7 +1037,7 @@ export function SimpleDropPage() {
                     true
                   )
                 }
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210]"
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Approve
               </button>
@@ -465,12 +1048,22 @@ export function SimpleDropPage() {
 
       {/* Incoming File Prompt */}
       {pendingTransferPrompt && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-lg p-6 space-y-4">
-            <h2 className="text-base font-semibold">Incoming File Transfer</h2>
-            <p className="text-xs text-[#92998F]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="transfer-prompt-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 id="transfer-prompt-title" className="text-base font-semibold">
+              Incoming File Transfer
+            </h2>
+            <p className="text-xs text-[#9AA297] leading-relaxed">
               Accept{" "}
-              <strong className="text-[#F4F6F0]">{pendingTransferPrompt.totalFiles} file(s)</strong>{" "}
+              <strong className="text-[#F4F6F0]">
+                {pendingTransferPrompt.totalFiles}{" "}
+                {pendingTransferPrompt.totalFiles === 1 ? "file" : "files"}
+              </strong>{" "}
               ({formatBytes(pendingTransferPrompt.totalBytes)})?
             </p>
             <div className="flex justify-end gap-2 pt-2">
@@ -480,7 +1073,7 @@ export function SimpleDropPage() {
                   pendingTransferPrompt.resolve(false);
                   setPendingTransferPrompt(null);
                 }}
-                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474]"
+                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
               >
                 Decline
               </button>
@@ -490,9 +1083,75 @@ export function SimpleDropPage() {
                   pendingTransferPrompt.resolve(true);
                   setPendingTransferPrompt(null);
                 }}
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210]"
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Accept &amp; Receive
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Consented Cloud Fallback Modal */}
+      {pendingCloudConsent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cloud-consent-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 id="cloud-consent-title" className="text-base font-semibold">
+              Use Encrypted Cloud Fallback?
+            </h2>
+            <p className="text-xs text-[#9AA297] leading-relaxed">
+              {pendingCloudConsent.reason} DropLink never uploads files to cloud storage without
+              your permission.
+            </p>
+            <div className="p-3 rounded-lg bg-[#191D19] border border-[#303730] text-xs space-y-1">
+              <p className="font-medium text-[#F4F6F0]">
+                {pendingCloudConsent.files.length}{" "}
+                {pendingCloudConsent.files.length === 1 ? "file" : "files"} ·{" "}
+                {formatBytes(pendingCloudConsent.files.reduce((sum, f) => sum + f.size, 0))}
+              </p>
+              <p className="text-[11px] text-[#9AA297] truncate">
+                {pendingCloudConsent.files.map((f) => f.name).join(", ")}
+              </p>
+            </div>
+            <label className="flex items-start gap-2.5 text-xs text-[#F4F6F0] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cloudEncryptE2ee}
+                onChange={(e) => setCloudEncryptE2ee(e.target.checked)}
+                className="mt-0.5 accent-[#B8F36B]"
+              />
+              <span>
+                Encrypt client-side with AES-256-GCM{" "}
+                <span className="block text-[11px] text-[#9AA297]">
+                  Key stays in your URL fragment and is never sent to the server.
+                </span>
+              </span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  pendingCloudConsent.resolve({ approved: false, encryptE2ee: cloudEncryptE2ee });
+                  setPendingCloudConsent(null);
+                }}
+                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  pendingCloudConsent.resolve({ approved: true, encryptE2ee: cloudEncryptE2ee });
+                  setPendingCloudConsent(null);
+                }}
+                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+              >
+                Upload via Cloud
               </button>
             </div>
           </div>

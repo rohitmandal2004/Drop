@@ -1,23 +1,32 @@
-import { DropLinkApiClient } from "@droplink/api-client";
+import { ApiError, DropLinkApiClient } from "@droplink/api-client";
 import type { IceServerConfig, NearbyDevice, TransportMode } from "@droplink/shared-types";
 import {
   CHUNK_SUBHEADER_BYTES,
   CloudTransport,
   ConnectionManager,
+  decodeFrame,
   FRAME_HEADER_BYTES,
+  MESSAGE_TYPE_CODES,
   MIN_CHUNK_SIZE,
   SignalingClient,
   TransferManager,
   type ChunkSink,
   type ChunkSource,
+  type DataChannelLike,
 } from "@droplink/transfer-protocol";
 import { useAppStore } from "../stores/appStore";
-import { getDefaultDeviceName, getOrCreateDeviceFingerprint } from "./deviceIdentity";
+import {
+  getDefaultDeviceName,
+  getOrCreateDeviceFingerprint,
+  setSavedDeviceName,
+} from "./deviceIdentity";
 
 export const API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) || "http://localhost:8000";
 export const WS_BASE_URL =
   (import.meta.env.VITE_WS_BASE_URL as string | undefined) || "ws://localhost:8000";
+export const PUBLIC_APP_URL =
+  (import.meta.env.VITE_PUBLIC_APP_URL as string | undefined) || "";
 
 export const apiClient = new DropLinkApiClient({
   baseUrl: API_BASE_URL,
@@ -25,11 +34,131 @@ export const apiClient = new DropLinkApiClient({
   getAccessToken: async () => useAppStore.getState().accessToken,
 });
 
+function createDataChannelMux(
+  realChannel: RTCDataChannel,
+  getActiveSenderTransferIds: () => Set<string>
+): { senderChannel: DataChannelLike; receiverChannel: DataChannelLike } {
+  const createFacade = (): DataChannelLike => ({
+    get readyState() {
+      return realChannel.readyState;
+    },
+    get bufferedAmount() {
+      return realChannel.bufferedAmount;
+    },
+    get bufferedAmountLowThreshold() {
+      return realChannel.bufferedAmountLowThreshold;
+    },
+    set bufferedAmountLowThreshold(value: number) {
+      realChannel.bufferedAmountLowThreshold = value;
+    },
+    get binaryType() {
+      return realChannel.binaryType;
+    },
+    set binaryType(value: string) {
+      realChannel.binaryType = value as BinaryType;
+    },
+    send: (data: ArrayBuffer | Uint8Array) => {
+      if (data instanceof ArrayBuffer) {
+        realChannel.send(data);
+      } else {
+        realChannel.send(data.slice());
+      }
+    },
+    close: () => {
+      realChannel.close();
+    },
+    onopen: null,
+    onclose: null,
+    onerror: null,
+    onmessage: null,
+    onbufferedamountlow: null,
+  });
+
+  const senderChannel = createFacade();
+  const receiverChannel = createFacade();
+
+  realChannel.binaryType = "arraybuffer";
+  realChannel.onbufferedamountlow = (ev) => {
+    senderChannel.onbufferedamountlow?.(ev);
+    receiverChannel.onbufferedamountlow?.(ev);
+  };
+
+  let chain = Promise.resolve();
+  realChannel.onmessage = (ev) => {
+    chain = chain
+      .then(async () => {
+        const raw = ev.data;
+        let bytes: Uint8Array;
+        if (raw instanceof ArrayBuffer) {
+          bytes = new Uint8Array(raw);
+        } else if (raw instanceof Uint8Array) {
+          bytes = raw;
+        } else if (typeof Blob !== "undefined" && raw instanceof Blob) {
+          bytes = new Uint8Array(await raw.arrayBuffer());
+        } else {
+          receiverChannel.onmessage?.(ev);
+          return;
+        }
+
+        if (bytes.byteLength < FRAME_HEADER_BYTES) {
+          receiverChannel.onmessage?.({ data: bytes });
+          return;
+        }
+
+        const msgTypeCode = bytes[3];
+        // Fast-path for bulk data chunks & standard receiver/sender frames
+        if (
+          msgTypeCode === MESSAGE_TYPE_CODES.chunk ||
+          msgTypeCode === MESSAGE_TYPE_CODES.transfer_init ||
+          msgTypeCode === MESSAGE_TYPE_CODES.file_metadata ||
+          msgTypeCode === MESSAGE_TYPE_CODES.transfer_complete
+        ) {
+          receiverChannel.onmessage?.({ data: bytes });
+          return;
+        }
+
+        if (
+          msgTypeCode === MESSAGE_TYPE_CODES.chunk_ack ||
+          msgTypeCode === MESSAGE_TYPE_CODES.transfer_resume
+        ) {
+          senderChannel.onmessage?.({ data: bytes });
+          return;
+        }
+
+        try {
+          const decoded = decodeFrame(bytes);
+          if (decoded.type === "integrity_check") {
+            if (typeof decoded.verified === "boolean") {
+              senderChannel.onmessage?.({ data: bytes });
+            } else {
+              receiverChannel.onmessage?.({ data: bytes });
+            }
+            return;
+          }
+
+          if (getActiveSenderTransferIds().has(decoded.transferId)) {
+            senderChannel.onmessage?.({ data: bytes });
+          } else {
+            receiverChannel.onmessage?.({ data: bytes });
+          }
+        } catch {
+          receiverChannel.onmessage?.({ data: bytes });
+        }
+      })
+      .catch(() => {});
+  };
+
+  return { senderChannel, receiverChannel };
+}
+
 class DropLinkRuntime {
   private signaling: SignalingClient | null = null;
   private connection: ConnectionManager | null = null;
   private dataChannel: RTCDataChannel | null = null;
+  private senderChannel: DataChannelLike | null = null;
+  private activeSenderTransferIds = new Set<string>();
   private transferManager: TransferManager | null = null;
+  private intentionalDisconnect = false;
   private cloudTransport = new CloudTransport({
     initiateMultipartUpload: (params) =>
       apiClient.initiateMultipartUpload({
@@ -69,12 +198,52 @@ class DropLinkRuntime {
   }
 
   async setPreferredSaveDirectory(): Promise<string | null> {
-    const picker = (window as unknown as { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> })
-      .showDirectoryPicker;
+    const picker = (
+      window as unknown as {
+        showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle>;
+      }
+    ).showDirectoryPicker;
     if (!picker) return null;
     const handle = await picker();
     this.preferredSaveHandle = handle;
+    useAppStore.getState().setSaveDirectoryName(handle.name);
     return handle.name;
+  }
+
+  clearPreferredSaveDirectory(): void {
+    this.preferredSaveHandle = null;
+    useAppStore.getState().setSaveDirectoryName(null);
+  }
+
+  async ensureGuestSessionAndBootstrap(): Promise<void> {
+    const state = useAppStore.getState();
+    state.setConnectionError(null);
+
+    if (!state.accessToken) {
+      const guest = await apiClient.createGuestSession();
+      state.setAuth({
+        token: guest.accessToken,
+        userId: guest.userId,
+        email: "Guest Device",
+      });
+    }
+
+    try {
+      await this.bootstrapDeviceAndSignaling();
+    } catch (err) {
+      // If cached guest JWT in sessionStorage became invalid (e.g. backend secret rotated), refresh once
+      if (err instanceof ApiError && err.status === 401) {
+        const guest = await apiClient.createGuestSession();
+        useAppStore.getState().setAuth({
+          token: guest.accessToken,
+          userId: guest.userId,
+          email: "Guest Device",
+        });
+        await this.bootstrapDeviceAndSignaling();
+        return;
+      }
+      throw err;
+    }
   }
 
   async bootstrapDeviceAndSignaling(): Promise<void> {
@@ -119,6 +288,13 @@ class DropLinkRuntime {
       wsUrl: `${WS_BASE_URL}/ws/signaling`,
       deviceId: device.id,
       getAccessToken: async () => useAppStore.getState().accessToken,
+      onConnectionChange: (connected) => {
+        useAppStore.getState().setWsConnected(connected);
+        if (connected) {
+          useAppStore.getState().setServerWaking(false);
+          useAppStore.getState().setConnectionError(null);
+        }
+      },
     });
 
     sig.on("nearby_devices", (env) => {
@@ -145,24 +321,36 @@ class DropLinkRuntime {
     });
 
     sig.on("pairing_approved", (env) => {
-      const active = useAppStore.getState().activeSession;
+      const store = useAppStore.getState();
+      const active = store.activeSession;
       if (active && env.sessionId === active.id) {
-        useAppStore.getState().setActiveSession({ ...active, status: "paired" });
-        useAppStore.getState().setStatusBanner({
+        store.setActiveSession({ ...active, status: "paired" });
+        if (!store.pairedPeer && env.fromDeviceId) {
+          const nearby = store.nearbyDevices.find((d) => d.deviceId === env.fromDeviceId);
+          store.setPairedPeer({
+            deviceId: env.fromDeviceId,
+            name: nearby?.name ?? "Connected Device",
+            platform: nearby?.platform ?? "web",
+          });
+        }
+        store.setStatusBanner({
           kind: "success",
           message: "Pairing approved. Establishing peer-to-peer connection...",
         });
         if (env.fromDeviceId) {
-          void this.openPeerConnection(active.id, env.fromDeviceId, true);
+          void this.openPeerConnection(active.id, env.fromDeviceId, true).catch(() => {});
         }
       }
     });
 
     sig.on("pairing_rejected", (env) => {
-      const active = useAppStore.getState().activeSession;
+      const store = useAppStore.getState();
+      const active = store.activeSession;
       if (active && env.sessionId === active.id) {
-        useAppStore.getState().setActiveSession({ ...active, status: "closed" });
-        useAppStore.getState().setStatusBanner({
+        store.setActiveSession(null);
+        store.setPairedPeer(null);
+        store.setConnectionTransport(null);
+        store.setStatusBanner({
           kind: "error",
           message: "Pairing request was declined by the remote device.",
         });
@@ -178,34 +366,59 @@ class DropLinkRuntime {
     await sig.connect();
     this.signaling = sig;
     useAppStore.getState().setWsConnected(true);
+    useAppStore.getState().setServerWaking(false);
+    useAppStore.getState().setConnectionError(null);
+  }
+
+  async renameDevice(nextName: string): Promise<void> {
+    const trimmed = nextName.trim();
+    if (!trimmed) return;
+    setSavedDeviceName(trimmed);
+    if (useAppStore.getState().accessToken) {
+      await this.bootstrapDeviceAndSignaling();
+    }
   }
 
   async approvePairing(sessionId: string, peerDeviceId: string, approved: boolean): Promise<void> {
+    const prompt = useAppStore.getState().pendingPairingPrompt;
     const updated = await apiClient.approveSession(sessionId, approved);
     useAppStore.getState().setPendingPairingPrompt(null);
     if (approved) {
       useAppStore.getState().setActiveSession(updated);
+      useAppStore.getState().setPairedPeer({
+        deviceId: peerDeviceId,
+        name: prompt?.peerDeviceName ?? "Remote Device",
+        platform: prompt?.peerPlatform ?? "web",
+      });
       this.prepareReceiverConnection(sessionId, peerDeviceId);
     }
   }
 
   async inviteNearbyDevice(targetDeviceId: string): Promise<void> {
-    const localDevice = useAppStore.getState().currentDevice;
+    const store = useAppStore.getState();
+    const localDevice = store.currentDevice;
     if (!localDevice) return;
+    const target = store.nearbyDevices.find((d) => d.deviceId === targetDeviceId);
     const session = await apiClient.inviteDevice({
       deviceId: localDevice.id,
       targetDeviceId,
     });
-    useAppStore.getState().setActiveSession(session);
+    store.setActiveSession(session);
+    store.setPairedPeer({
+      deviceId: targetDeviceId,
+      name: target?.name ?? "Nearby Device",
+      platform: target?.platform ?? "web",
+    });
     this.prepareReceiverConnection(session.id, targetDeviceId);
-    useAppStore.getState().setStatusBanner({
+    store.setStatusBanner({
       kind: "info",
-      message: "Invitation sent. Waiting for the other device to accept...",
+      message: `Invitation sent to ${target?.name ?? "device"}. Waiting for approval...`,
     });
   }
 
   async joinWithQrOrCode(rawInput: string): Promise<void> {
-    const localDevice = useAppStore.getState().currentDevice;
+    const store = useAppStore.getState();
+    const localDevice = store.currentDevice;
     if (!localDevice) throw new Error("Device not registered yet");
 
     const raw = rawInput.trim();
@@ -226,21 +439,49 @@ class DropLinkRuntime {
       ...(qrToken ? { qrToken } : {}),
       ...(pairingCode ? { pairingCode } : {}),
     });
-    useAppStore.getState().setActiveSession(joined);
+    store.setActiveSession(joined);
     if (joined.creatorDeviceId) {
+      const nearby = store.nearbyDevices.find((d) => d.deviceId === joined.creatorDeviceId);
+      store.setPairedPeer({
+        deviceId: joined.creatorDeviceId,
+        name: nearby?.name ?? "Paired Device",
+        platform: nearby?.platform ?? "web",
+      });
       this.prepareReceiverConnection(joined.id, joined.creatorDeviceId);
     }
-    useAppStore.getState().setStatusBanner({
+    store.setStatusBanner({
       kind: "info",
       message: "Connected to session. Waiting for the other device to tap Approve...",
     });
+  }
+
+  disconnectSession(): void {
+    this.intentionalDisconnect = true;
+    this.connection?.close();
+    this.connection = null;
+    this.dataChannel = null;
+    this.senderChannel = null;
+    this.activeSenderTransferIds.clear();
+    const store = useAppStore.getState();
+    store.setActiveSession(null);
+    store.setPairedPeer(null);
+    store.setConnectionTransport(null);
+    store.setStatusBanner({
+      kind: "info",
+      message: "Disconnected from peer. Ready to pair again.",
+    });
+    setTimeout(() => {
+      this.intentionalDisconnect = false;
+    }, 100);
   }
 
   prepareReceiverConnection(sessionId: string, remoteDeviceId: string): void {
     const localDevice = useAppStore.getState().currentDevice;
     if (!localDevice || !this.signaling) return;
     if (this.connection) {
+      this.intentionalDisconnect = true;
       this.connection.close();
+      this.intentionalDisconnect = false;
     }
     this.connection = new ConnectionManager({
       sessionId,
@@ -278,7 +519,9 @@ class DropLinkRuntime {
       throw new Error("Signaling is not connected");
     }
     if (this.connection) {
+      this.intentionalDisconnect = true;
       this.connection.close();
+      this.intentionalDisconnect = false;
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -332,13 +575,42 @@ class DropLinkRuntime {
     });
   }
 
-  private attachDataChannel(channel: RTCDataChannel, mode: Extract<TransportMode, "p2p" | "turn">): void {
+  private attachDataChannel(
+    channel: RTCDataChannel,
+    mode: Extract<TransportMode, "p2p" | "turn">
+  ): void {
     this.dataChannel = channel;
+    const { senderChannel, receiverChannel } = createDataChannelMux(
+      channel,
+      () => this.activeSenderTransferIds
+    );
+    this.senderChannel = senderChannel;
+
+    channel.onclose = () => {
+      if (this.dataChannel !== channel) return;
+      this.dataChannel = null;
+      this.senderChannel = null;
+      this.activeSenderTransferIds.clear();
+      if (!this.intentionalDisconnect) {
+        const store = useAppStore.getState();
+        if (store.activeSession?.status === "paired") {
+          store.setActiveSession(null);
+          store.setPairedPeer(null);
+          store.setConnectionTransport(null);
+          store.setStatusBanner({
+            kind: "info",
+            message: "Peer disconnected. Ready to pair with another device.",
+          });
+        }
+      }
+    };
+
     const chunksByFile = new Map<string, Array<{ offset: number; data: Uint8Array }>>();
     const writableByFile = new Map<string, FileSystemWritableFileStream>();
+    const mimeByFile = new Map<string, string>();
 
-    const transport = this.manager.attachP2PReceiver({
-      channel,
+    this.manager.attachP2PReceiver({
+      channel: receiverChannel,
       transportMode: mode,
       onApproveTransfer: async (transferId, totalFiles, totalBytes) => {
         return new Promise<boolean>((resolve) => {
@@ -351,6 +623,9 @@ class DropLinkRuntime {
         });
       },
       createFileSink: async ({ fileId, name, sizeBytes }): Promise<ChunkSink> => {
+        const inferredMime = inferMimeType(name);
+        mimeByFile.set(fileId, inferredMime);
+
         if (this.preferredSaveHandle) {
           const fh = await this.preferredSaveHandle.getFileHandle(name, { create: true });
           const writable = await fh.createWritable();
@@ -362,12 +637,14 @@ class DropLinkRuntime {
             finalize: async (verified) => {
               await writable.close();
               writableByFile.delete(fileId);
+              mimeByFile.delete(fileId);
               useAppStore.getState().addReceivedFile({
                 fileId,
                 name,
+                mimeType: inferredMime,
                 sizeBytes,
                 downloadUrl: "",
-                sha256: verified ? "Verified" : "Verification failed",
+                sha256: verified ? "Saved to folder · SHA-256 matched" : "Verification failed",
                 verified,
                 receivedAt: new Date().toISOString(),
               });
@@ -384,13 +661,22 @@ class DropLinkRuntime {
           finalize: async (verified) => {
             const ordered = (chunksByFile.get(fileId) ?? [])
               .sort((a, b) => a.offset - b.offset)
-              .map((entry) => entry.data.buffer.slice(entry.data.byteOffset, entry.data.byteOffset + entry.data.byteLength) as ArrayBuffer);
+              .map(
+                (entry) =>
+                  entry.data.buffer.slice(
+                    entry.data.byteOffset,
+                    entry.data.byteOffset + entry.data.byteLength
+                  ) as ArrayBuffer
+              );
             chunksByFile.delete(fileId);
-            const blob = new Blob(ordered);
+            const mime = mimeByFile.get(fileId) ?? "application/octet-stream";
+            mimeByFile.delete(fileId);
+            const blob = new Blob(ordered, { type: mime });
             const downloadUrl = URL.createObjectURL(blob);
             useAppStore.getState().addReceivedFile({
               fileId,
               name,
+              mimeType: mime,
               sizeBytes,
               downloadUrl,
               sha256: verified ? "SHA-256 matched" : "SHA-256 mismatch",
@@ -401,10 +687,12 @@ class DropLinkRuntime {
         };
       },
     });
-    void transport;
   }
 
-  async sendFilesToSession(files: File[], options?: { forceCloud?: boolean; encryptE2ee?: boolean }): Promise<void> {
+  async sendFilesToSession(
+    files: File[],
+    options?: { forceCloud?: boolean; encryptE2ee?: boolean }
+  ): Promise<void> {
     const state = useAppStore.getState();
     const device = state.currentDevice;
     const session = state.activeSession;
@@ -426,21 +714,28 @@ class DropLinkRuntime {
     const canUseP2P =
       !options?.forceCloud &&
       this.dataChannel &&
+      this.senderChannel &&
       this.dataChannel.readyState === "open" &&
       session?.peerDeviceId;
 
     if (canUseP2P && session) {
       const targetId =
         session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
-      await this.manager.startP2PSend({
-        transferId: crypto.randomUUID(),
-        sessionId: session.id,
-        senderDeviceId: device.id,
-        receiverDeviceId: targetId,
-        channel: this.dataChannel!,
-        files: sources,
-        transportMode: state.connectionTransport === "turn" ? "turn" : "p2p",
-      });
+      const transferId = crypto.randomUUID();
+      this.activeSenderTransferIds.add(transferId);
+      try {
+        await this.manager.startP2PSend({
+          transferId,
+          sessionId: session.id,
+          senderDeviceId: device.id,
+          receiverDeviceId: targetId,
+          channel: this.senderChannel!,
+          files: sources,
+          transportMode: state.connectionTransport === "turn" ? "turn" : "p2p",
+        });
+      } finally {
+        this.activeSenderTransferIds.delete(transferId);
+      }
       return;
     }
 
@@ -450,17 +745,23 @@ class DropLinkRuntime {
         session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
       try {
         await this.openPeerConnection(session.id, targetId, true);
-        if (this.dataChannel && this.dataChannel.readyState === "open") {
-          await this.manager.startP2PSend({
-            transferId: crypto.randomUUID(),
-            sessionId: session.id,
-            senderDeviceId: device.id,
-            receiverDeviceId: targetId,
-            channel: this.dataChannel,
-            files: sources,
-            transportMode:
-              useAppStore.getState().connectionTransport === "turn" ? "turn" : "p2p",
-          });
+        if (this.dataChannel && this.senderChannel && this.dataChannel.readyState === "open") {
+          const transferId = crypto.randomUUID();
+          this.activeSenderTransferIds.add(transferId);
+          try {
+            await this.manager.startP2PSend({
+              transferId,
+              sessionId: session.id,
+              senderDeviceId: device.id,
+              receiverDeviceId: targetId,
+              channel: this.senderChannel,
+              files: sources,
+              transportMode:
+                useAppStore.getState().connectionTransport === "turn" ? "turn" : "p2p",
+            });
+          } finally {
+            this.activeSenderTransferIds.delete(transferId);
+          }
           return;
         }
       } catch {
@@ -524,12 +825,53 @@ class DropLinkRuntime {
   }
 
   disconnect(): void {
+    this.intentionalDisconnect = true;
     this.connection?.close();
     this.connection = null;
     this.dataChannel = null;
+    this.senderChannel = null;
+    this.activeSenderTransferIds.clear();
     this.signaling?.disconnect();
     this.signaling = null;
     useAppStore.getState().setWsConnected(false);
+    this.intentionalDisconnect = false;
+  }
+}
+
+function inferMimeType(name: string): string {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  switch (ext) {
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "webp":
+      return "image/webp";
+    case "gif":
+      return "image/gif";
+    case "svg":
+      return "image/svg+xml";
+    case "pdf":
+      return "application/pdf";
+    case "txt":
+    case "md":
+    case "csv":
+      return "text/plain";
+    case "json":
+      return "application/json";
+    case "mp4":
+      return "video/mp4";
+    case "webm":
+      return "video/webm";
+    case "mp3":
+      return "audio/mpeg";
+    case "wav":
+      return "audio/wav";
+    case "zip":
+      return "application/zip";
+    default:
+      return "application/octet-stream";
   }
 }
 

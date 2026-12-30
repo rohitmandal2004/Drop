@@ -1,16 +1,14 @@
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { ArrowRight, CheckCircle2, Cpu, Lock, Radio, Zap } from "lucide-react";
+import { DropLinkLogo } from "../components/DropLinkLogo";
 
 export function LandingPage() {
   return (
     <div className="min-h-screen bg-[#101210] text-[#F4F6F0] flex flex-col">
       <header className="border-b border-[#303730] bg-[#191D19]/70">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-3 h-3 rounded-sm bg-[#B8F36B]" />
-            <span className="font-semibold tracking-tight">DropLink</span>
-          </div>
+          <DropLinkLogo size={28} />
           <div className="flex items-center gap-3">
             <Link
               to="/pair"

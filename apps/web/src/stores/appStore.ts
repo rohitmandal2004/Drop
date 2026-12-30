@@ -10,6 +10,12 @@ import type {
 } from "@droplink/shared-types";
 import { DEFAULT_CHUNK_SIZE, DEFAULT_MAX_IN_FLIGHT } from "@droplink/transfer-protocol";
 
+export interface PairedPeerInfo {
+  deviceId: string;
+  name: string;
+  platform: string;
+}
+
 export interface IncomingPairingPrompt {
   sessionId: string;
   peerDeviceId: string;
@@ -27,6 +33,7 @@ export interface IncomingTransferPrompt {
 export interface ReceivedFileResult {
   fileId: string;
   name: string;
+  mimeType?: string;
   sizeBytes: number;
   downloadUrl: string;
   sha256: string;
@@ -49,8 +56,12 @@ interface AppState {
   devices: DeviceInfo[];
   nearbyDevices: NearbyDevice[];
   activeSession: PairingSession | null;
+  pairedPeer: PairedPeerInfo | null;
   wsConnected: boolean;
+  serverWaking: boolean;
+  connectionError: string | null;
   connectionTransport: TransportMode | null;
+  saveDirectoryName: string | null;
   activeTransfers: Record<string, TransferProgressSnapshot>;
   transferHistory: TransferRecord[];
   shareLinks: ShareLinkRecord[];
@@ -69,12 +80,19 @@ interface AppState {
   setDevices: (devices: DeviceInfo[]) => void;
   setNearbyDevices: (devices: NearbyDevice[]) => void;
   setActiveSession: (session: PairingSession | null) => void;
+  setPairedPeer: (peer: PairedPeerInfo | null) => void;
   setWsConnected: (connected: boolean) => void;
+  setServerWaking: (waking: boolean) => void;
+  setConnectionError: (error: string | null) => void;
   setConnectionTransport: (mode: TransportMode | null) => void;
+  setSaveDirectoryName: (name: string | null) => void;
   upsertTransferSnapshot: (snap: TransferProgressSnapshot) => void;
+  removeTransferSnapshot: (transferId: string) => void;
+  clearFinishedTransfers: () => void;
   setTransferHistory: (items: TransferRecord[]) => void;
   setShareLinks: (items: ShareLinkRecord[]) => void;
   addReceivedFile: (file: ReceivedFileResult) => void;
+  clearReceivedFiles: () => void;
   setPendingPairingPrompt: (prompt: IncomingPairingPrompt | null) => void;
   setPendingTransferPrompt: (prompt: IncomingTransferPrompt | null) => void;
   setPendingCloudConsent: (prompt: CloudConsentPrompt | null) => void;
@@ -113,8 +131,12 @@ export const useAppStore = create<AppState>((set) => ({
   devices: [],
   nearbyDevices: [],
   activeSession: null,
+  pairedPeer: null,
   wsConnected: false,
+  serverWaking: false,
+  connectionError: null,
   connectionTransport: null,
+  saveDirectoryName: null,
   activeTransfers: {},
   transferHistory: [],
   shareLinks: [],
@@ -143,8 +165,12 @@ export const useAppStore = create<AppState>((set) => ({
   setDevices: (devices) => set({ devices }),
   setNearbyDevices: (nearbyDevices) => set({ nearbyDevices }),
   setActiveSession: (activeSession) => set({ activeSession }),
+  setPairedPeer: (pairedPeer) => set({ pairedPeer }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
+  setServerWaking: (serverWaking) => set({ serverWaking }),
+  setConnectionError: (connectionError) => set({ connectionError }),
   setConnectionTransport: (connectionTransport) => set({ connectionTransport }),
+  setSaveDirectoryName: (saveDirectoryName) => set({ saveDirectoryName }),
   upsertTransferSnapshot: (snap) =>
     set((state) => ({
       activeTransfers: {
@@ -152,12 +178,41 @@ export const useAppStore = create<AppState>((set) => ({
         [snap.transferId]: snap,
       },
     })),
+  removeTransferSnapshot: (transferId) =>
+    set((state) => {
+      const next = { ...state.activeTransfers };
+      delete next[transferId];
+      return { activeTransfers: next };
+    }),
+  clearFinishedTransfers: () =>
+    set((state) => {
+      const next: Record<string, TransferProgressSnapshot> = {};
+      for (const [id, snap] of Object.entries(state.activeTransfers)) {
+        if (
+          snap.status !== "completed" &&
+          snap.status !== "failed" &&
+          snap.status !== "cancelled"
+        ) {
+          next[id] = snap;
+        }
+      }
+      return { activeTransfers: next };
+    }),
   setTransferHistory: (transferHistory) => set({ transferHistory }),
   setShareLinks: (shareLinks) => set({ shareLinks }),
   addReceivedFile: (file) =>
     set((state) => ({
       receivedFiles: [file, ...state.receivedFiles],
     })),
+  clearReceivedFiles: () =>
+    set((state) => {
+      for (const f of state.receivedFiles) {
+        if (f.downloadUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(f.downloadUrl);
+        }
+      }
+      return { receivedFiles: [] };
+    }),
   setPendingPairingPrompt: (pendingPairingPrompt) => set({ pendingPairingPrompt }),
   setPendingTransferPrompt: (pendingTransferPrompt) => set({ pendingTransferPrompt }),
   setPendingCloudConsent: (pendingCloudConsent) => set({ pendingCloudConsent }),
@@ -179,6 +234,7 @@ export const useAppStore = create<AppState>((set) => ({
       currentDevice: null,
       devices: [],
       activeSession: null,
+      pairedPeer: null,
       wsConnected: false,
       connectionTransport: null,
       pendingPairingPrompt: null,

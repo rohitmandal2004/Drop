@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
-import { Camera, X } from "lucide-react";
+import { Camera, RefreshCw, X } from "lucide-react";
 
 interface QrScannerModalProps {
   open: boolean;
@@ -12,6 +12,22 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const handleClose = useCallback(() => {
+    onClose();
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        handleClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, handleClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -22,7 +38,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
     const start = async () => {
       setError(null);
       if (!navigator.mediaDevices?.getUserMedia) {
-        setError("Camera access is not supported in this browser context.");
+        setError("Camera access is not supported in this browser context. Use HTTPS or localhost.");
         return;
       }
       try {
@@ -60,7 +76,9 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
         rafId = requestAnimationFrame(tick);
       } catch (err) {
         setError(
-          err instanceof Error ? err.message : "Unable to access camera for QR scan."
+          err instanceof Error
+            ? err.message
+            : "Unable to access camera for QR scan. Check camera permissions."
         );
       }
     };
@@ -72,39 +90,70 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
       cancelAnimationFrame(rafId);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [open, onDetected]);
+  }, [open, onDetected, attempt]);
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="qr-scanner-title"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
+    >
+      <div className="w-full max-w-md bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Camera className="w-4 h-4 text-[#B8F36B]" />
-            <span>Scan DropLink QR Code</span>
+            <h2 id="qr-scanner-title">Scan DropLink QR Code</h2>
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1.5 rounded border border-[#303730] text-[#92998F] hover:text-[#F4F6F0]"
+            onClick={handleClose}
+            aria-label="Close QR scanner"
+            className="p-2 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {error ? (
-          <div className="p-4 rounded-lg bg-[#FF7474]/10 border border-[#FF7474]/40 text-xs text-[#FF7474]">
-            {error}
+          <div className="p-5 rounded-lg bg-[#FF7474]/10 border border-[#FF7474]/40 space-y-3 text-center">
+            <p className="text-xs text-[#FF7474] leading-relaxed">{error}</p>
+            <button
+              type="button"
+              onClick={() => setAttempt((a) => a + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Camera</span>
+            </button>
           </div>
         ) : (
           <div className="relative overflow-hidden rounded-lg bg-[#101210] border border-[#303730] aspect-square">
             <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
             <canvas ref={canvasRef} className="hidden" />
+            {/* Scanning frame reticle */}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <svg
+                viewBox="0 0 200 200"
+                className="w-52 h-52 text-[#B8F36B]"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M8 36V16a8 8 0 0 1 8-8h20" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                <path d="M164 8h20a8 8 0 0 1 8 8v20" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                <path d="M192 164v20a8 8 0 0 1-8 8h-20" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                <path d="M36 192H16a8 8 0 0 1-8-8v-20" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+              </svg>
+            </div>
           </div>
         )}
 
-        <p className="text-xs text-[#92998F] text-center">
+        <p className="text-xs text-[#9AA297] text-center">
           Point your camera at the QR code shown on the other device.
         </p>
       </div>

@@ -60,6 +60,24 @@ test.describe("DropLink Simple Direct Sharing", () => {
     }
     expect(Buffer.concat(chunks).equals(payload)).toBe(true);
 
+    // 7. Bob sends a reply file back to Alice over the same paired connection
+    const replyPayload = Buffer.from("reply-from-bob-verified");
+    await bobPage.locator("input[type='file']").setInputFiles({
+      name: "reply.txt",
+      mimeType: "text/plain",
+      buffer: replyPayload,
+    });
+
+    await expect(alicePage.getByText("Incoming File Transfer")).toBeVisible({ timeout: 10_000 });
+    await alicePage.getByRole("button", { name: "Accept & Receive" }).click();
+
+    await expect(alicePage.getByText("reply.txt")).toBeVisible({ timeout: 15_000 });
+    await expect(alicePage.getByText("SHA-256 matched")).toBeVisible();
+
+    // 8. Disconnect returns Alice cleanly to pairing mode
+    await alicePage.getByRole("button", { name: /Disconnect/i }).click();
+    await expect(alicePage.getByTestId("pairing-code-value")).toBeVisible({ timeout: 10_000 });
+
     await aliceCtx.close();
     await bobCtx.close();
   });
