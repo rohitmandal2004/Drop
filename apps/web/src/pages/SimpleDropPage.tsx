@@ -214,6 +214,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [sharedQueueText, setSharedQueueText] = useState<string | null>(null);
   const [pairedMobileTab, setPairedMobileTab] = useState<"files" | "messages">("files");
   const [unreadBeamCount, setUnreadBeamCount] = useState(0);
+  const [isRefreshingNearby, setIsRefreshingNearby] = useState(false);
 
   const { isStandalone, hasNativePrompt, triggerInstall } = usePwaInstall();
 
@@ -223,6 +224,27 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const prevBeamCountRef = useRef(0);
   const autoJoinedRef = useRef(false);
   const dragCounterRef = useRef(0);
+  const refreshSpinTimerRef = useRef<number | null>(null);
+
+  const handleRefreshNearby = useCallback(() => {
+    setIsRefreshingNearby(true);
+    droplinkRuntime.refreshNearbyDevices();
+    if (refreshSpinTimerRef.current !== null) {
+      window.clearTimeout(refreshSpinTimerRef.current);
+    }
+    refreshSpinTimerRef.current = window.setTimeout(() => {
+      setIsRefreshingNearby(false);
+      refreshSpinTimerRef.current = null;
+    }, 900);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (refreshSpinTimerRef.current !== null) {
+        window.clearTimeout(refreshSpinTimerRef.current);
+      }
+    };
+  }, []);
 
   const isPaired = connectedPeers.length > 0 || activeSession?.status === "paired";
   const isPendingApproval = activeSession?.status === "pending_approval";
@@ -1349,12 +1371,24 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   </div>
                   <button
                     type="button"
-                    onClick={() => droplinkRuntime.refreshNearbyDevices()}
+                    onClick={handleRefreshNearby}
                     aria-label="Refresh nearby devices"
                     title="Refresh nearby devices"
-                    className="p-1 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
+                    className={`p-1 rounded-md border bg-[#202520] transition-colors shrink-0 ${
+                      isRefreshingNearby
+                        ? "border-[#B8F36B] text-[#B8F36B]"
+                        : "border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B]"
+                    }`}
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <RefreshCw
+                      className={`w-3 h-3 motion-reduce:animate-none ${
+                        isRefreshingNearby
+                          ? "animate-spin [animation-duration:0.75s] text-[#B8F36B]"
+                          : wsConnected && visibleNearbyDevices.length === 0
+                          ? "animate-spin [animation-duration:2.2s] text-[#B8F36B]"
+                          : ""
+                      }`}
+                    />
                   </button>
                 </div>
 
@@ -2239,12 +2273,24 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         </span>
                         <button
                           type="button"
-                          onClick={() => droplinkRuntime.refreshNearbyDevices()}
+                          onClick={handleRefreshNearby}
                           aria-label="Refresh nearby devices"
                           title="Refresh nearby devices"
-                          className="p-1 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                          className={`p-1 rounded-md border bg-[#202520] transition-colors ${
+                            isRefreshingNearby
+                              ? "border-[#B8F36B] text-[#B8F36B]"
+                              : "border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B]"
+                          }`}
                         >
-                          <RefreshCw className="w-3 h-3" />
+                          <RefreshCw
+                            className={`w-3 h-3 motion-reduce:animate-none ${
+                              isRefreshingNearby
+                                ? "animate-spin [animation-duration:0.75s] text-[#B8F36B]"
+                                : wsConnected && visibleNearbyDevices.length === 0
+                                ? "animate-spin [animation-duration:2.2s] text-[#B8F36B]"
+                                : ""
+                            }`}
+                          />
                         </button>
                       </div>
                     </div>
