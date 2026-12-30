@@ -50,7 +50,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
               onClick={() => droplinkRuntime.manager.pauseTransfer(transfer.transferId)}
               aria-label="Pause transfer"
               title="Pause"
-              className="p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
             >
               <Pause className="w-3.5 h-3.5" />
             </button>
@@ -61,7 +61,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
               onClick={() => droplinkRuntime.manager.resumeTransfer(transfer.transferId)}
               aria-label="Resume transfer"
               title="Resume"
-              className="p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#B8F36B] hover:border-[#B8F36B] transition-colors"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#B8F36B] hover:border-[#B8F36B] transition-colors"
             >
               <Play className="w-3.5 h-3.5" />
             </button>
@@ -72,7 +72,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
               onClick={() => droplinkRuntime.manager.cancelTransfer(transfer.transferId)}
               aria-label="Cancel transfer"
               title="Cancel"
-              className="p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#FF7474] hover:border-[#FF7474] transition-colors"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#FF7474] hover:border-[#FF7474] transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -83,7 +83,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
               onClick={onDismiss}
               aria-label="Dismiss transfer"
               title="Dismiss"
-              className="p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -106,7 +106,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
         />
       </div>
 
-      <div className="flex items-center justify-between text-[11px] font-mono text-[#9AA297] tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-mono text-[#9AA297] tabular-nums">
         <span
           className={`uppercase ${
             isCompleted

@@ -159,4 +159,86 @@ test.describe("DropLink Simple Direct Sharing", () => {
     await aliceCtx.close();
     await bobCtx.close();
   });
+
+  test("adapts cleanly across mobile (360px), tablet (820px), and desktop (1440px) with zero overflow", async ({
+    browser,
+  }) => {
+    const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const mobileCtx = await browser.newContext({ viewport: { width: 360, height: 800 } });
+    const desktopPage = await desktopCtx.newPage();
+    const mobilePage = await mobileCtx.newPage();
+
+    await desktopPage.goto("/");
+    await expect(desktopPage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+    await mobilePage.goto("/");
+    await expect(mobilePage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+
+    // Unpaired overflow checks across mobile, tablet, desktop
+    for (const [label, page] of [
+      ["desktop-unpaired", desktopPage],
+      ["mobile-unpaired", mobilePage],
+    ] as const) {
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(overflow, `${label} horizontal overflow`).toBeLessThanOrEqual(1);
+    }
+
+    // Check tablet viewport in unpaired state as well
+    await mobilePage.setViewportSize({ width: 820, height: 1180 });
+    const tabletUnpairedOverflow = await mobilePage.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(tabletUnpairedOverflow, "tablet-unpaired horizontal overflow").toBeLessThanOrEqual(1);
+    await mobilePage.setViewportSize({ width: 360, height: 800 });
+
+    // Pair desktop with mobile via 1-click Wi-Fi discovery
+    await expect(desktopPage.getByRole("button", { name: /Connect/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await desktopPage.getByRole("button", { name: /Connect/i }).first().click();
+    await expect(desktopPage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(mobilePage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // On mobile (360px), workspace switcher tabs are visible and horizontal overflow is 0
+    await expect(mobilePage.getByRole("tab", { name: /Files & Folders/i })).toBeVisible();
+    await expect(mobilePage.getByRole("tab", { name: /Messages/i })).toBeVisible();
+
+    // Desktop sends a message -> mobile sees incoming preview banner while on Files tab
+    await desktopPage
+      .getByPlaceholder(/Beam a URL, Wi-Fi password/i)
+      .fill("Hello mobile from desktop!");
+    await desktopPage.getByRole("button", { name: /^Beam$/i }).click();
+
+    await expect(mobilePage.getByText(/New message from/i)).toBeVisible({ timeout: 10_000 });
+    await mobilePage.getByText(/New message from/i).click();
+    await expect(
+      mobilePage.getByLabel("Instant Messages").getByText("Hello mobile from desktop!")
+    ).toBeVisible();
+
+    // Verify zero horizontal overflow in paired state on mobile, tablet, and desktop
+    const mobilePairedOverflow = await mobilePage.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(mobilePairedOverflow, "mobile-paired horizontal overflow").toBeLessThanOrEqual(1);
+
+    await mobilePage.setViewportSize({ width: 820, height: 1180 });
+    await expect(mobilePage.getByLabel("Instant Messages")).toBeVisible();
+    const tabletPairedOverflow = await mobilePage.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(tabletPairedOverflow, "tablet-paired horizontal overflow").toBeLessThanOrEqual(1);
+
+    const desktopPairedOverflow = await desktopPage.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(desktopPairedOverflow, "desktop-paired horizontal overflow").toBeLessThanOrEqual(1);
+
+    await desktopCtx.close();
+    await mobileCtx.close();
+  });
 });

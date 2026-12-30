@@ -99,22 +99,24 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
       role="dialog"
       aria-modal="true"
       aria-labelledby="qr-scanner-title"
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) handleClose();
       }}
     >
-      <div className="w-full max-w-md bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4 shadow-2xl">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Camera className="w-4 h-4 text-[#B8F36B]" />
-            <h2 id="qr-scanner-title">Scan DropLink QR Code</h2>
+      <div className="w-full max-w-md bg-[#191D19] border-t sm:border border-[#303730] rounded-t-2xl sm:rounded-xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold min-w-0">
+            <Camera className="w-4 h-4 text-[#B8F36B] shrink-0" />
+            <h2 id="qr-scanner-title" className="truncate">
+              Scan DropLink QR Code
+            </h2>
           </div>
           <button
             type="button"
             onClick={handleClose}
             aria-label="Close QR scanner"
-            className="p-2 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -126,21 +128,21 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
             <button
               type="button"
               onClick={() => setAttempt((a) => a + 1)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Retry Camera</span>
             </button>
           </div>
         ) : (
-          <div className="relative overflow-hidden rounded-lg bg-[#101210] border border-[#303730] aspect-square">
+          <div className="relative overflow-hidden rounded-lg bg-[#101210] border border-[#303730] aspect-square max-h-[55dvh] mx-auto w-full">
             <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
             <canvas ref={canvasRef} className="hidden" />
             {/* Scanning frame reticle */}
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <svg
                 viewBox="0 0 200 200"
-                className="w-52 h-52 text-[#B8F36B]"
+                className="w-44 h-44 sm:w-52 sm:h-52 text-[#B8F36B]"
                 fill="none"
                 aria-hidden="true"
               >

@@ -624,7 +624,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const downloadableReceivedCount = receivedFiles.filter((f) => Boolean(f.downloadUrl)).length;
 
   return (
-    <div className="min-h-screen bg-[#101210] text-[#F4F6F0] flex flex-col">
+    <div className="min-h-dvh overflow-x-clip bg-[#101210] text-[#F4F6F0] flex flex-col">
       {/* Window-wide drop overlay */}
       {windowDragging && (
         <div className="fixed inset-0 z-40 bg-[#101210]/85 backdrop-blur-xs border-2 border-dashed border-[#B8F36B] m-3 rounded-2xl flex items-center justify-center pointer-events-none">
@@ -642,20 +642,20 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
 
       {/* Header */}
       <header className="border-b border-[#303730] bg-[#191D19]/90 sticky top-0 z-30 backdrop-blur-xs pt-[env(safe-area-inset-top)]">
-        <div className="w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2.5">
+        <div className="w-full max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <DropLinkLogo size={30} connected={isPaired} />
-            <span className="hidden md:inline text-xs text-[#9AA297]">
+            <DropLinkLogo size={28} connected={isPaired} />
+            <span className="hidden lg:inline text-xs text-[#9AA297]">
               · Direct device-to-device sharing
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 text-xs">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs shrink-0">
             {!isStandalone && (
               <button
                 type="button"
                 onClick={() => void handleInstallClick()}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-semibold transition-colors ${
                   hasNativePrompt
                     ? "bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684]"
                     : "bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B]"
@@ -670,7 +670,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
             )}
 
             <span
-              className={`inline-flex items-center gap-1.5 font-mono px-2.5 py-1 rounded-md border text-[11px] ${
+              className={`inline-flex items-center gap-1.5 font-mono px-2 sm:px-2.5 py-1 rounded-md border text-[11px] ${
                 wsConnected
                   ? "border-[#75D69A]/40 text-[#75D69A] bg-[#75D69A]/10"
                   : "border-[#303730] text-[#9AA297] bg-[#202520]"
@@ -685,7 +685,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
             </span>
 
             {isPaired && (
-              <span className="font-mono px-2.5 py-1 rounded-md bg-[#B8F36B]/15 border border-[#B8F36B]/40 text-[#B8F36B] uppercase text-[11px]">
+              <span className="hidden sm:inline-flex font-mono px-2.5 py-1 rounded-md bg-[#B8F36B]/15 border border-[#B8F36B]/40 text-[#B8F36B] uppercase text-[11px]">
                 {isRelayFallback ? "RELAY" : connectionTransport ?? "PAIRED"}
               </span>
             )}
@@ -695,7 +695,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               onClick={() => setSoundEnabled(!soundEnabled)}
               aria-label={soundEnabled ? "Mute notification sounds" : "Enable notification sounds"}
               title={soundEnabled ? "Sound on" : "Sound muted"}
-              className="p-1.5 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
+              className="min-w-[34px] min-h-[34px] flex items-center justify-center p-1.5 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#424B42] transition-colors"
             >
               {soundEnabled ? (
                 <Volume2 className="w-3.5 h-3.5 text-[#B8F36B]" />
@@ -707,7 +707,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 py-5 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-5">
+      <main className="flex-1 w-full max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 sm:space-y-5">
         {/* Shared from Android / OS Share Sheet Intake Tray */}
         {(sharedQueueFiles.length > 0 || sharedQueueText) && (
           <section className="bg-[#191D19] border border-[#B8F36B]/50 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -808,10 +808,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           /* Full-Width 3-Column Paired Workstation on Desktop, Adaptive Split on Tablet/Mobile */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Rail: Local Device + Connected Peer Controls + Network Roster */}
-            <aside className="lg:col-span-3 space-y-4 lg:sticky lg:top-[4.75rem]">
+            <aside className="lg:col-span-3 grid grid-cols-1 md:grid-cols-12 lg:grid-cols-1 gap-3.5 sm:gap-4 lg:sticky lg:top-[4.75rem]">
               {currentDevice && (
-                <section className="bg-[#191D19] border border-[#303730] rounded-xl p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2.5">
+                <section className="md:col-span-5 lg:col-span-1 bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3 flex flex-col justify-center">
+                  <div className="flex items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-8 h-8 rounded-md bg-[#202520] border border-[#303730] flex items-center justify-center shrink-0">
                         {currentDevice.platform === "android" ? (
@@ -845,7 +845,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           setNameDraft(currentDevice.name);
                           setEditingName(true);
                         }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 sm:px-2.5 sm:py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
                       >
                         <Pencil className="w-3 h-3 text-[#B8F36B]" />
                         <span>Rename</span>
@@ -866,12 +866,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         autoFocus
                         placeholder="Enter device name"
                         aria-label="Device name"
-                        className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#B8F36B] px-2.5 py-1.5 text-xs text-[#F4F6F0] focus:outline-none"
+                        className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#B8F36B] px-2.5 py-2 sm:py-1.5 text-base sm:text-xs text-[#F4F6F0] focus:outline-none"
                       />
                       <button
                         type="submit"
                         disabled={renaming || !nameDraft.trim()}
-                        className="px-2.5 py-1.5 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs hover:bg-[#C7F684] disabled:opacity-50 shrink-0"
+                        className="px-3 py-2 sm:px-2.5 sm:py-1.5 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs hover:bg-[#C7F684] disabled:opacity-50 shrink-0"
                       >
                         {renaming ? "Saving..." : "Save"}
                       </button>
@@ -879,7 +879,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         type="button"
                         onClick={() => setEditingName(false)}
                         aria-label="Cancel rename"
-                        className="p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] shrink-0"
+                        className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] shrink-0"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -889,38 +889,44 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               )}
 
               {/* Connected Peer Panel */}
-              <section className="bg-[#191D19] border border-[#B8F36B]/45 rounded-xl p-4 space-y-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-lg bg-[#B8F36B]/15 border border-[#B8F36B]/30 flex items-center justify-center shrink-0">
-                    {pairedPeer?.platform === "android" || pairedPeer?.platform === "ios" ? (
-                      <Smartphone className="w-5 h-5 text-[#B8F36B]" />
-                    ) : (
-                      <Laptop className="w-5 h-5 text-[#B8F36B]" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-sm font-semibold truncate">
-                      {pairedPeer?.name ?? "Connected Device"}
-                    </h2>
-                    <div className="mt-1">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] border border-[#75D69A]/30">
-                        <ShieldCheck className="w-3 h-3" />
-                        <span>
-                          {isRelayFallback
-                            ? "Direct Relay"
-                            : connectionTransport === "turn"
-                            ? "TURN Relay"
-                            : connectionTransport === "p2p"
-                            ? "P2P Direct"
-                            : "Paired"}
+              <section className="md:col-span-7 lg:col-span-1 bg-[#191D19] border border-[#B8F36B]/45 rounded-xl p-3.5 sm:p-4 space-y-3.5 lg:space-y-4">
+                <div className="flex items-center justify-between gap-3 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-[#B8F36B]/15 border border-[#B8F36B]/30 flex items-center justify-center shrink-0">
+                      {pairedPeer?.platform === "android" || pairedPeer?.platform === "ios" ? (
+                        <Smartphone className="w-4 h-4 sm:w-5 sm:h-5 text-[#B8F36B]" />
+                      ) : (
+                        <Laptop className="w-4 h-4 sm:w-5 sm:h-5 text-[#B8F36B]" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-sm font-semibold truncate">
+                          {pairedPeer?.name ?? "Connected Device"}
+                        </h2>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] border border-[#75D69A]/30">
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>
+                            {isRelayFallback
+                              ? "Direct Relay"
+                              : connectionTransport === "turn"
+                              ? "TURN Relay"
+                              : connectionTransport === "p2p"
+                              ? "P2P Direct"
+                              : "Paired"}
+                          </span>
                         </span>
-                      </span>
+                      </div>
+                      <p className="text-[11px] text-[#9AA297] font-mono tabular-nums mt-0.5 lg:hidden">
+                        {sessionStats.filesSent} sent ({formatBytes(sessionStats.bytesSent)}) ·{" "}
+                        {sessionStats.filesReceived} recv ({formatBytes(sessionStats.bytesReceived)})
+                      </p>
                     </div>
                   </div>
                 </div>
 
-                {/* Live Session Stats */}
-                <div className="grid grid-cols-2 gap-2 pt-3 border-t border-[#303730]">
+                {/* Live Session Stats (Desktop sidebar tiles) */}
+                <div className="hidden lg:grid grid-cols-2 gap-2 pt-3 border-t border-[#303730]">
                   <div className="px-3 py-2 rounded-lg bg-[#151815] border border-[#303730]/80">
                     <p className="text-[11px] text-[#9AA297]">Sent</p>
                     <p className="text-xs font-semibold text-[#F4F6F0] font-mono tabular-nums mt-0.5">
@@ -936,21 +942,23 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                 </div>
 
                 {/* Controls */}
-                <div className="flex flex-wrap lg:flex-col gap-2">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap lg:flex-col gap-2">
                   <button
                     type="button"
                     onClick={() => setAutoAcceptIncoming(!autoAcceptIncoming)}
                     aria-pressed={autoAcceptIncoming}
                     title="Automatically accept incoming files from this device without a prompt"
-                    className={`inline-flex items-center justify-center lg:justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium border transition-colors ${
+                    className={`inline-flex items-center justify-center lg:justify-between gap-2 px-3 py-2.5 sm:py-2 rounded-md text-xs font-medium border transition-colors ${
                       autoAcceptIncoming
                         ? "bg-[#B8F36B]/15 border-[#B8F36B]/50 text-[#B8F36B]"
                         : "bg-[#202520] border-[#303730] text-[#F4F6F0] hover:border-[#424B42]"
                     }`}
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5" />
-                      <span>{autoAcceptIncoming ? "Auto-accept On" : "Auto-accept"}</span>
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {autoAcceptIncoming ? "Auto-accept On" : "Auto-accept"}
+                      </span>
                     </span>
                     <span className="hidden lg:inline text-[10px] font-mono uppercase opacity-80">
                       {autoAcceptIncoming ? "ON" : "OFF"}
@@ -960,7 +968,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     <button
                       type="button"
                       onClick={() => void handlePickSaveFolder()}
-                      className={`inline-flex items-center justify-center lg:justify-start gap-1.5 px-3 py-2 rounded-md text-xs font-medium border transition-colors ${
+                      className={`inline-flex items-center justify-center lg:justify-start gap-1.5 px-3 py-2.5 sm:py-2 rounded-md text-xs font-medium border transition-colors ${
                         saveDirectoryName
                           ? "bg-[#B8F36B]/10 border-[#B8F36B]/40 text-[#B8F36B]"
                           : "bg-[#202520] border-[#303730] text-[#F4F6F0] hover:border-[#424B42]"
@@ -975,7 +983,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   <button
                     type="button"
                     onClick={() => droplinkRuntime.disconnectSession()}
-                    className="inline-flex items-center justify-center lg:justify-start gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#FF7474]/60 hover:text-[#FF7474] transition-colors"
+                    className={`${
+                      supportsSaveFolder ? "col-span-2 sm:col-span-1" : ""
+                    } inline-flex items-center justify-center lg:justify-start gap-1.5 px-3 py-2.5 sm:py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#FF7474]/60 hover:text-[#FF7474] transition-colors`}
                   >
                     <Unplug className="w-3.5 h-3.5 shrink-0" />
                     <span>Disconnect</span>
@@ -1081,7 +1091,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   role="tab"
                   aria-selected={pairedMobileTab === "files"}
                   onClick={() => setPairedMobileTab("files")}
-                  className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`min-h-[42px] inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
                     pairedMobileTab === "files"
                       ? "bg-[#B8F36B] text-[#101210]"
                       : "text-[#9AA297] hover:text-[#F4F6F0]"
@@ -1098,7 +1108,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     setPairedMobileTab("messages");
                     setUnreadBeamCount(0);
                   }}
-                  className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`min-h-[42px] inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
                     pairedMobileTab === "messages"
                       ? "bg-[#B8F36B] text-[#101210]"
                       : "text-[#9AA297] hover:text-[#F4F6F0]"
@@ -1285,9 +1295,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           return (
                             <div
                               key={file.fileId}
-                              className="p-3 rounded-lg bg-[#202520] border border-[#303730] flex items-center justify-between gap-3"
+                              className="p-3 rounded-lg bg-[#202520] border border-[#303730] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3"
                             >
-                              <div className="flex items-center gap-3 min-w-0">
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
                                 {isImage ? (
                                   <img
                                     src={file.downloadUrl}
@@ -1299,7 +1309,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                     {renderFileTypeIcon(file.name, file.mimeType)}
                                   </div>
                                 )}
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                   <p className="text-xs font-medium truncate">{file.name}</p>
                                   <p
                                     className={`text-[11px] font-mono flex items-center gap-1 mt-0.5 tabular-nums ${
@@ -1313,14 +1323,14 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                   </p>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                                 {isPreviewableFile(file) && (
                                   <button
                                     type="button"
                                     onClick={() => setPreviewFile(file)}
                                     aria-label={`Preview ${file.name}`}
                                     title="Preview"
-                                    className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                                    className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
                                   </button>
@@ -1329,7 +1339,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                   <a
                                     href={file.downloadUrl}
                                     download={file.name}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                                    className="inline-flex items-center gap-1 px-3 py-2 sm:py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                     <span>Save</span>
@@ -1349,7 +1359,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   aria-label="Instant Messages"
                   className={`${
                     pairedMobileTab === "messages" ? "flex" : "hidden md:flex"
-                  } md:col-span-5 flex-col bg-[#191D19] border border-[#303730] rounded-xl overflow-hidden min-h-[360px] md:h-[calc(100vh-8.5rem)] md:min-h-[500px] md:max-h-[760px] lg:sticky lg:top-[4.75rem]`}
+                  } md:col-span-5 flex-col bg-[#191D19] border border-[#303730] rounded-xl overflow-hidden h-[min(64dvh,520px)] min-h-[300px] md:h-[calc(100dvh-10rem)] md:min-h-[340px] lg:h-[calc(100dvh-8.5rem)] lg:min-h-[480px] md:max-h-[760px] lg:sticky lg:top-[4.75rem]`}
                 >
                   <div className="px-4 py-3 border-b border-[#303730] flex items-center justify-between gap-2 shrink-0">
                     <div className="flex items-center gap-2 min-w-0">
@@ -1476,7 +1486,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   {/* Docked Composer Bar */}
                   <form
                     onSubmit={(e) => void handleSendBeam(e)}
-                    className="p-3 border-t border-[#303730] bg-[#151815] shrink-0"
+                    className="p-2.5 sm:p-3 border-t border-[#303730] bg-[#151815] shrink-0"
                   >
                     <div className="flex items-center gap-2 rounded-lg bg-[#101210] border border-[#303730] focus-within:border-[#B8F36B] pl-3 pr-1.5 py-1.5 transition-colors">
                       <input
@@ -1485,12 +1495,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         onChange={(e) => setBeamInput(e.target.value)}
                         placeholder="Beam a URL, Wi-Fi password..."
                         aria-label="Text or link to beam"
-                        className="flex-1 min-w-0 bg-transparent text-xs text-[#F4F6F0] placeholder:text-[#9AA297] focus:outline-none py-1"
+                        className="flex-1 min-w-0 bg-transparent text-base sm:text-xs text-[#F4F6F0] placeholder:text-[#9AA297] focus:outline-none py-1"
                       />
                       <button
                         type="submit"
                         disabled={beaming || !beamInput.trim()}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] disabled:opacity-45 transition-colors shrink-0"
+                        className="min-h-[36px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] disabled:opacity-45 transition-colors shrink-0"
                       >
                         <Send className="w-3.5 h-3.5" />
                         <span>Beam</span>
@@ -1502,14 +1512,14 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
             </div>
           </div>
         ) : (
-          /* Full-Width 3-Column Unpaired Workspace */
+          /* Adaptive Unpaired Workspace: 1-col Mobile, 2-col Tablet, 3-col Desktop */
           <div className="space-y-5">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 items-start">
               {/* Left Rail: Local Device Identity + Transfer Capabilities */}
-              <aside className="lg:col-span-3 space-y-4">
+              <aside className="md:col-span-12 lg:col-span-3 space-y-4">
                 {currentDevice && (
-                  <section className="bg-[#191D19] border border-[#303730] rounded-xl p-4 space-y-3">
-                    <div className="flex items-start justify-between gap-2.5">
+                  <section className="bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-8 h-8 rounded-md bg-[#202520] border border-[#303730] flex items-center justify-center shrink-0">
                           {currentDevice.platform === "android" ? (
@@ -1543,7 +1553,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                             setNameDraft(currentDevice.name);
                             setEditingName(true);
                           }}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 sm:px-2.5 sm:py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
                         >
                           <Pencil className="w-3 h-3 text-[#B8F36B]" />
                           <span>Rename</span>
@@ -1564,12 +1574,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           autoFocus
                           placeholder="Enter device name"
                           aria-label="Device name"
-                          className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#B8F36B] px-2.5 py-1.5 text-xs text-[#F4F6F0] focus:outline-none"
+                          className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#B8F36B] px-2.5 py-2 sm:py-1.5 text-base sm:text-xs text-[#F4F6F0] focus:outline-none"
                         />
                         <button
                           type="submit"
                           disabled={renaming || !nameDraft.trim()}
-                          className="px-2.5 py-1.5 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs hover:bg-[#C7F684] disabled:opacity-50 shrink-0"
+                          className="px-3 py-2 sm:px-2.5 sm:py-1.5 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs hover:bg-[#C7F684] disabled:opacity-50 shrink-0"
                         >
                           {renaming ? "Saving..." : "Save"}
                         </button>
@@ -1577,7 +1587,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           type="button"
                           onClick={() => setEditingName(false)}
                           aria-label="Cancel rename"
-                          className="p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] shrink-0"
+                          className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] shrink-0"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -1606,7 +1616,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               </aside>
 
               {/* Center Column: Devices on Same Wi-Fi + Drop Zone */}
-              <div className="lg:col-span-5 space-y-5">
+              <div className="md:col-span-6 lg:col-span-5 space-y-4 sm:space-y-5">
                 <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
@@ -1773,7 +1783,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               </div>
 
               {/* Right Column: Pair via QR or Code */}
-              <section className="lg:col-span-4 bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-4">
+              <section className="md:col-span-6 lg:col-span-4 bg-[#191D19] border border-[#303730] rounded-xl p-4 sm:p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <QrCode className="w-4 h-4 text-[#B8F36B]" />
@@ -1880,12 +1890,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
                     placeholder="Enter 8-char code (e.g. 9X4K2M7P)"
                     aria-label="8-character pairing code"
-                    className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#303730] px-3 py-2 text-xs font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors"
+                    className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#303730] px-3 py-2.5 sm:py-2 text-base sm:text-xs font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors"
                   />
                   <button
                     type="submit"
                     disabled={busy || !codeInput.trim()}
-                    className="px-4 py-2 rounded-md text-xs font-semibold border border-[#303730] bg-[#202520] hover:border-[#B8F36B] disabled:opacity-50 transition-colors shrink-0"
+                    className="px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold border border-[#303730] bg-[#202520] hover:border-[#B8F36B] disabled:opacity-50 transition-colors shrink-0"
                   >
                     {busy ? "Joining..." : "Join"}
                   </button>
@@ -2056,9 +2066,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="pairing-prompt-title"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md bg-[#202520] border-t sm:border border-[#303730] rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-4 shadow-2xl">
             <h2 id="pairing-prompt-title" className="text-base font-semibold">
               Accept Device Connection?
             </h2>
@@ -2066,7 +2076,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               <strong className="text-[#F4F6F0]">{pendingPairingPrompt.peerDeviceName}</strong> (
               {pendingPairingPrompt.peerPlatform}) wants to connect and share files with you.
             </p>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() =>
@@ -2076,7 +2086,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     false
                   )
                 }
-                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
+                className="px-4 py-2.5 sm:py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
               >
                 Decline
               </button>
@@ -2089,7 +2099,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     true
                   )
                 }
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                className="px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Approve
               </button>
@@ -2104,9 +2114,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="transfer-prompt-title"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md bg-[#202520] border-t sm:border border-[#303730] rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-4 shadow-2xl">
             <h2 id="transfer-prompt-title" className="text-base font-semibold">
               Incoming File Transfer
             </h2>
@@ -2118,16 +2128,16 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               </strong>{" "}
               ({formatBytes(pendingTransferPrompt.totalBytes)})?
             </p>
-            <label className="flex items-center gap-2 text-xs text-[#9AA297] cursor-pointer">
+            <label className="flex items-center gap-2.5 py-1 text-xs text-[#9AA297] cursor-pointer">
               <input
                 type="checkbox"
                 checked={autoAcceptPromptChoice}
                 onChange={(e) => setAutoAcceptPromptChoice(e.target.checked)}
-                className="accent-[#B8F36B]"
+                className="accent-[#B8F36B] w-4 h-4"
               />
               <span>Auto-accept future files from this device</span>
             </label>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => {
@@ -2135,7 +2145,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   pendingTransferPrompt.resolve(false);
                   setPendingTransferPrompt(null);
                 }}
-                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
+                className="px-4 py-2.5 sm:py-2 rounded-md text-xs border border-[#303730] text-[#FF7474] hover:border-[#FF7474]/60 transition-colors"
               >
                 Decline
               </button>
@@ -2149,7 +2159,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   pendingTransferPrompt.resolve(true);
                   setPendingTransferPrompt(null);
                 }}
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                className="px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Accept &amp; Receive
               </button>
@@ -2164,12 +2174,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="install-guide-title"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setInstallGuideMode(null);
           }}
         >
-          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md bg-[#202520] border-t sm:border border-[#303730] rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <DropLinkLogo size={26} showWordmark={false} />
@@ -2181,7 +2191,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                 type="button"
                 onClick={() => setInstallGuideMode(null)}
                 aria-label="Close install instructions"
-                className="p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2222,7 +2232,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
               <button
                 type="button"
                 onClick={() => setInstallGuideMode(null)}
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Got it
               </button>

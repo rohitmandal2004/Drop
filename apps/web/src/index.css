@@ -21,6 +21,7 @@
     font-family: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
     margin: 0;
     padding: 0;
+    overflow-x: clip;
     caret-color: #B8F36B;
     text-underline-offset: 3px;
     overscroll-behavior-y: contain;
