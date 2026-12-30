@@ -40,6 +40,8 @@ def test_websocket_signaling_requires_auth_and_session_approval(client: TestClie
 
     # Unapproved SDP offer must be rejected
     with client.websocket_connect(f"/ws/signaling?token={alice_token}&device_id={alice_dev}") as ws_a:
+        initial = ws_a.receive_json()
+        assert initial["type"] == "nearby_devices"
         ws_a.send_json(
             {
                 "type": "sdp_offer",
@@ -63,6 +65,15 @@ def test_websocket_signaling_requires_auth_and_session_approval(client: TestClie
         client.websocket_connect(f"/ws/signaling?token={alice_token}&device_id={alice_dev}") as ws_a,
         client.websocket_connect(f"/ws/signaling?token={bob_token}&device_id={bob_dev}") as ws_b,
     ):
+        # Drain initial nearby_devices room broadcasts
+        for ws in (ws_a, ws_b):
+            first = ws.receive_json()
+            assert first["type"] == "nearby_devices"
+        # ws_a also gets an updated nearby_devices when ws_b joins the room
+        second_a = ws_a.receive_json()
+        assert second_a["type"] == "nearby_devices"
+        assert any(d["deviceId"] == bob_dev for d in second_a["payload"]["devices"])
+
         # Verify heartbeat works
         ws_a.send_json({"type": "heartbeat", "payload": {}})
         ack = ws_a.receive_json()

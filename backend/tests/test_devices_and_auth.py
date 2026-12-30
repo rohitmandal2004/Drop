@@ -11,6 +11,17 @@ def test_unauthenticated_requests_rejected(client: TestClient) -> None:
     assert client.get("/api/v1/ice-servers").status_code == 401
 
 
+def test_guest_session_issues_valid_token(client: TestClient) -> None:
+    guest_resp = client.post("/api/v1/auth/guest")
+    assert guest_resp.status_code == 200
+    data = guest_resp.json()
+    assert data["user_id"].startswith("guest-")
+    assert data["access_token"]
+
+    headers = {"Authorization": f"Bearer {data['access_token']}"}
+    assert client.get("/api/v1/devices", headers=headers).status_code == 200
+
+
 def test_device_register_list_delete_and_ice_servers(client: TestClient) -> None:
     token = make_jwt("user-1")
     headers = {"Authorization": f"Bearer {token}"}

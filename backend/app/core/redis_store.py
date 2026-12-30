@@ -23,6 +23,7 @@ class RedisStore:
         self._mem_presence: dict[str, tuple[dict[str, Any], float]] = {}
         self._mem_ratelimit: dict[str, list[float]] = {}
         self._mem_channels: dict[str, set[asyncio.Queue[str]]] = {}
+        self._mem_rooms: dict[str, dict[str, dict[str, Any]]] = {}
         self._lock = asyncio.Lock()
 
     @classmethod
@@ -207,3 +208,36 @@ class RedisStore:
                     subs.discard(queue)
                     if not subs:
                         self._mem_channels.pop(channel, None)
+
+    # ------------------------------------------------------------------
+    # Same-Wi-Fi / LAN Room Discovery
+    # ------------------------------------------------------------------
+    async def join_network_room(
+        self, room: str, device_info: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        device_id = str(device_info["deviceId"])
+        if self._redis is not None:
+            key = f"room:members:{room}"
+            await self._redis.hset(key, device_id, json.dumps(device_info))
+            await self._redis.expire(key, 3600)
+            raw_map = await self._redis.hgetall(key)
+            return [json.loads(v) for v in raw_map.values()]
+
+        async with self._lock:
+            members = self._mem_rooms.setdefault(room, {})
+            members[device_id] = device_info
+            return list(members.values())
+
+    async def leave_network_room(self, room: str, device_id: str) -> list[dict[str, Any]]:
+        if self._redis is not None:
+            key = f"room:members:{room}"
+            await self._redis.hdel(key, device_id)
+            raw_map = await self._redis.hgetall(key)
+            return [json.loads(v) for v in raw_map.values()]
+
+        async with self._lock:
+            members = self._mem_rooms.get(room)
+            if not members:
+                return []
+            members.pop(device_id, None)
+            return list(members.values())

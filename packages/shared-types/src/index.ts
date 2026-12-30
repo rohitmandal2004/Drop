@@ -154,6 +154,7 @@ export interface ShareLinkRecord {
 export type SignalingMessageType =
   | "presence_ping"
   | "presence_update"
+  | "nearby_devices"
   | "pairing_request"
   | "pairing_approved"
   | "pairing_rejected"
@@ -164,6 +165,13 @@ export type SignalingMessageType =
   | "heartbeat"
   | "heartbeat_ack"
   | "error";
+
+export interface NearbyDevice {
+  deviceId: string;
+  name: string;
+  platform: DevicePlatform;
+  online: boolean;
+}
 
 export interface SignalingEnvelope<TPayload = Record<string, unknown>> {
   type: SignalingMessageType;

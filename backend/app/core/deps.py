@@ -6,16 +6,13 @@ from fastapi import Depends, Request
 
 from app.core.config import Settings, get_settings
 from app.core.redis_store import RedisStore
-from app.core.repository import DatabaseRepository, InMemoryRepository, SupabaseRepository
+from app.core.repository import DatabaseRepository, InMemoryRepository
 from app.core.storage import ObjectStorageService, S3StorageService
 
 
 def build_repository(settings: Settings) -> DatabaseRepository:
-    if settings.supabase_url and settings.supabase_service_role_key and "your-project" not in settings.supabase_url:
-        from supabase import create_client
-
-        client = create_client(settings.supabase_url, settings.supabase_service_role_key)
-        return SupabaseRepository(client)
+    # Ephemeral in-memory metadata only — no database history or setup required.
+    _ = settings
     return InMemoryRepository()
 
 

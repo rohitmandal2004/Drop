@@ -6,6 +6,7 @@ import hmac
 import secrets
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Annotated
 
 import jwt
@@ -37,20 +38,78 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def verify_supabase_jwt(token: str, settings: Settings) -> AuthenticatedUser:
+def create_guest_jwt(guest_id: str, settings: Settings, ttl_seconds: int = 86400) -> str:
     if not settings.supabase_jwt_secret:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="SUPABASE_JWT_SECRET is not configured",
         )
+    now = int(time.time())
+    return jwt.encode(
+        {
+            "sub": guest_id,
+            "role": "authenticated",
+            "aud": "authenticated",
+            "is_guest": True,
+            "iat": now,
+            "exp": now + ttl_seconds,
+        },
+        settings.supabase_jwt_secret,
+        algorithm="HS256",
+    )
+
+
+@lru_cache(maxsize=4)
+def _get_jwk_client(jwks_url: str) -> jwt.PyJWKClient:
+    return jwt.PyJWKClient(jwks_url, cache_keys=True)
+
+
+def verify_supabase_jwt(token: str, settings: Settings) -> AuthenticatedUser:
     try:
-        payload = jwt.decode(
-            token,
-            settings.supabase_jwt_secret,
-            algorithms=["HS256"],
-            audience="authenticated",
-            options={"require": ["sub", "exp"]},
-        )
+        header = jwt.get_unverified_header(token)
+        alg = str(header.get("alg", "HS256"))
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token header",
+        ) from exc
+
+    try:
+        if alg == "HS256":
+            if not settings.supabase_jwt_secret:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="SUPABASE_JWT_SECRET is not configured",
+                )
+            payload = jwt.decode(
+                token,
+                settings.supabase_jwt_secret,
+                algorithms=["HS256"],
+                audience="authenticated",
+                options={"require": ["sub", "exp"]},
+            )
+        elif alg in ("ES256", "RS256"):
+            if not settings.supabase_url or "your-project" in settings.supabase_url:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="SUPABASE_URL is not configured for JWKS verification",
+                )
+            jwks_url = f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+            signing_key = _get_jwk_client(jwks_url).get_signing_key_from_jwt(token)
+            payload = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=[alg],
+                audience="authenticated",
+                options={"require": ["sub", "exp"]},
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Unsupported token algorithm: {alg}",
+            )
+    except HTTPException:
+        raise
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: droplink-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: infrastructure/deployment/Dockerfile.backend
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DROPLINK_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: STUN_URLS
+        value: stun:stun.l.google.com:19302
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        generateValue: true

@@ -1,0 +1,33 @@
+# DropLink Fly.io Configuration
+# Deploy from repo root: fly launch --config infrastructure/deployment/fly.toml --copy-config --no-deploy
+# Note: Change `app` to your own unique Fly app name before deploying.
+
+app = "droplink-backend"
+primary_region = "sin"
+
+[build]
+  dockerfile = "infrastructure/deployment/Dockerfile.backend"
+
+[env]
+  DROPLINK_ENV = "production"
+  PORT = "8080"
+  STUN_URLS = "stun:stun.l.google.com:19302"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

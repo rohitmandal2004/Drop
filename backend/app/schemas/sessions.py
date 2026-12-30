@@ -16,6 +16,11 @@ class SessionJoinRequest(BaseModel):
     qr_token: str | None = Field(default=None, min_length=16, max_length=256)
 
 
+class SessionDirectInviteRequest(BaseModel):
+    device_id: str
+    target_device_id: str
+
+
 class SessionApprovalRequest(BaseModel):
     approved: bool
 

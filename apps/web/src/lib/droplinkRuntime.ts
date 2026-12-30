@@ -1,5 +1,5 @@
 import { DropLinkApiClient } from "@droplink/api-client";
-import type { IceServerConfig, TransportMode } from "@droplink/shared-types";
+import type { IceServerConfig, NearbyDevice, TransportMode } from "@droplink/shared-types";
 import {
   CHUNK_SUBHEADER_BYTES,
   CloudTransport,
@@ -121,6 +121,13 @@ class DropLinkRuntime {
       getAccessToken: async () => useAppStore.getState().accessToken,
     });
 
+    sig.on("nearby_devices", (env) => {
+      const payload = env.payload as { devices?: NearbyDevice[] };
+      if (Array.isArray(payload.devices)) {
+        useAppStore.getState().setNearbyDevices(payload.devices);
+      }
+    });
+
     sig.on("pairing_request", (env) => {
       const payload = env.payload as {
         peerDeviceId?: string;
@@ -180,6 +187,53 @@ class DropLinkRuntime {
       useAppStore.getState().setActiveSession(updated);
       this.prepareReceiverConnection(sessionId, peerDeviceId);
     }
+  }
+
+  async inviteNearbyDevice(targetDeviceId: string): Promise<void> {
+    const localDevice = useAppStore.getState().currentDevice;
+    if (!localDevice) return;
+    const session = await apiClient.inviteDevice({
+      deviceId: localDevice.id,
+      targetDeviceId,
+    });
+    useAppStore.getState().setActiveSession(session);
+    this.prepareReceiverConnection(session.id, targetDeviceId);
+    useAppStore.getState().setStatusBanner({
+      kind: "info",
+      message: "Invitation sent. Waiting for the other device to accept...",
+    });
+  }
+
+  async joinWithQrOrCode(rawInput: string): Promise<void> {
+    const localDevice = useAppStore.getState().currentDevice;
+    if (!localDevice) throw new Error("Device not registered yet");
+
+    const raw = rawInput.trim();
+    let qrToken: string | undefined;
+    let pairingCode: string | undefined;
+
+    if (raw.includes("pair=") || raw.includes("t=")) {
+      const parsed = new URL(raw, window.location.origin);
+      qrToken = parsed.searchParams.get("pair") ?? parsed.searchParams.get("t") ?? undefined;
+    } else if (raw.length > 16) {
+      qrToken = raw;
+    } else {
+      pairingCode = raw.toUpperCase().replace(/[\s-]+/g, "");
+    }
+
+    const joined = await apiClient.joinSession({
+      deviceId: localDevice.id,
+      ...(qrToken ? { qrToken } : {}),
+      ...(pairingCode ? { pairingCode } : {}),
+    });
+    useAppStore.getState().setActiveSession(joined);
+    if (joined.creatorDeviceId) {
+      this.prepareReceiverConnection(joined.id, joined.creatorDeviceId);
+    }
+    useAppStore.getState().setStatusBanner({
+      kind: "info",
+      message: "Connected to session. Waiting for the other device to tap Approve...",
+    });
   }
 
   prepareReceiverConnection(sessionId: string, remoteDeviceId: string): void {

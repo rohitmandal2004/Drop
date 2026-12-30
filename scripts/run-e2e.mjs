@@ -6,6 +6,10 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const backendDir = path.join(rootDir, "backend");
 const pythonExe = path.join(backendDir, ".venv", "Scripts", "python.exe");
 
+const BACKEND_PORT = "8001";
+const FRONTEND_PORT = "5174";
+const E2E_BASE_URL = `http://localhost:${FRONTEND_PORT}`;
+
 async function waitForUrl(url, timeoutMs = 20_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -22,12 +26,15 @@ async function waitForUrl(url, timeoutMs = 20_000) {
 
 const backend = spawn(
   pythonExe,
-  ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+  ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", BACKEND_PORT],
   {
     cwd: backendDir,
     env: {
       ...process.env,
       DROPLINK_ENV: "development",
+      CORS_ORIGINS: `${E2E_BASE_URL},http://127.0.0.1:${FRONTEND_PORT}`,
+      SUPABASE_URL: "",
+      SUPABASE_SERVICE_ROLE_KEY: "",
       SUPABASE_JWT_SECRET: "test-super-secret-supabase-jwt-key-32bytes",
       STUN_URLS: "",
       TURN_URLS: "",
@@ -36,23 +43,39 @@ const backend = spawn(
   }
 );
 
-const frontend = spawn("pnpm", ["--filter", "@droplink/web", "dev"], {
-  cwd: rootDir,
-  shell: true,
-  stdio: "inherit",
-});
+const frontend = spawn(
+  "pnpm",
+  ["--filter", "@droplink/web", "exec", "vite", "--port", FRONTEND_PORT, "--strictPort"],
+  {
+    cwd: rootDir,
+    shell: true,
+    env: {
+      ...process.env,
+      VITE_API_BASE_URL: `http://127.0.0.1:${BACKEND_PORT}`,
+      VITE_WS_BASE_URL: `ws://127.0.0.1:${BACKEND_PORT}`,
+      VITE_SUPABASE_URL: "",
+      VITE_SUPABASE_ANON_KEY: "",
+      VITE_PUBLIC_APP_URL: E2E_BASE_URL,
+    },
+    stdio: "inherit",
+  }
+);
 
 let exitCode = 1;
 try {
   await Promise.all([
-    waitForUrl("http://127.0.0.1:8000/health"),
-    waitForUrl("http://localhost:5173"),
+    waitForUrl(`http://127.0.0.1:${BACKEND_PORT}/health`),
+    waitForUrl(E2E_BASE_URL),
   ]);
 
   exitCode = await new Promise((resolve) => {
     const pw = spawn("pnpm", ["--filter", "@droplink/web", "test:e2e"], {
       cwd: rootDir,
       shell: true,
+      env: {
+        ...process.env,
+        E2E_BASE_URL,
+      },
       stdio: "inherit",
     });
     pw.on("exit", (code) => resolve(code ?? 1));

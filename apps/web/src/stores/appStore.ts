@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type {
   DeviceInfo,
+  NearbyDevice,
   PairingSession,
   ShareLinkRecord,
   TransferProgressSnapshot,
@@ -46,6 +47,7 @@ interface AppState {
   userEmail: string | null;
   currentDevice: DeviceInfo | null;
   devices: DeviceInfo[];
+  nearbyDevices: NearbyDevice[];
   activeSession: PairingSession | null;
   wsConnected: boolean;
   connectionTransport: TransportMode | null;
@@ -65,6 +67,7 @@ interface AppState {
   setAuth: (auth: { token: string | null; userId: string | null; email: string | null }) => void;
   setCurrentDevice: (device: DeviceInfo | null) => void;
   setDevices: (devices: DeviceInfo[]) => void;
+  setNearbyDevices: (devices: NearbyDevice[]) => void;
   setActiveSession: (session: PairingSession | null) => void;
   setWsConnected: (connected: boolean) => void;
   setConnectionTransport: (mode: TransportMode | null) => void;
@@ -108,6 +111,7 @@ export const useAppStore = create<AppState>((set) => ({
   userEmail: initialAuth.email,
   currentDevice: null,
   devices: [],
+  nearbyDevices: [],
   activeSession: null,
   wsConnected: false,
   connectionTransport: null,
@@ -137,6 +141,7 @@ export const useAppStore = create<AppState>((set) => ({
 
   setCurrentDevice: (currentDevice) => set({ currentDevice }),
   setDevices: (devices) => set({ devices }),
+  setNearbyDevices: (nearbyDevices) => set({ nearbyDevices }),
   setActiveSession: (activeSession) => set({ activeSession }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   setConnectionTransport: (connectionTransport) => set({ connectionTransport }),

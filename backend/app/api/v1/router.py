@@ -4,11 +4,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.api.v1 import devices, sessions, shares, transfers, uploads
+from app.api.v1 import auth, devices, sessions, shares, transfers, uploads
 from app.core.config import Settings, get_settings
 from app.core.security import AuthenticatedUser, generate_turn_credentials, get_current_user
 
 api_v1_router = APIRouter(prefix="/api/v1")
+api_v1_router.include_router(auth.router)
 api_v1_router.include_router(devices.router)
 api_v1_router.include_router(sessions.router)
 api_v1_router.include_router(transfers.router)

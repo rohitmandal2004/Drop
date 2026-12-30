@@ -456,3 +456,138 @@ class SupabaseRepository:
             .execute()
         )
         return len(res.data or [])
+
+
+class HybridRepository:
+    """
+    Routes authenticated Supabase users to PostgreSQL while handling anonymous
+    guest sessions (`guest-*`) in-memory without requiring an `auth.users` row.
+    """
+
+    def __init__(self, primary: DatabaseRepository, guest_repo: InMemoryRepository) -> None:
+        self._primary = primary
+        self._guest = guest_repo
+
+    @staticmethod
+    def _is_guest(user_id: str | None) -> bool:
+        return bool(user_id and user_id.startswith("guest-"))
+
+    async def ensure_profile(self, user_id: str, display_name: str) -> dict[str, Any]:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.ensure_profile(user_id, display_name)
+
+    async def register_device(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.register_device(user_id, data)
+
+    async def list_devices(self, user_id: str) -> list[dict[str, Any]]:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.list_devices(user_id)
+
+    async def get_device(self, device_id: str) -> dict[str, Any] | None:
+        dev = await self._guest.get_device(device_id)
+        if dev is not None:
+            return dev
+        return await self._primary.get_device(device_id)
+
+    async def delete_device(self, user_id: str, device_id: str) -> bool:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.delete_device(user_id, device_id)
+
+    async def is_device_blocked(self, user_id: str, fingerprint: str) -> bool:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.is_device_blocked(user_id, fingerprint)
+
+    async def create_session(self, data: dict[str, Any]) -> dict[str, Any]:
+        target = self._guest if self._is_guest(data.get("creator_user_id")) else self._primary
+        return await target.create_session(data)
+
+    async def get_session(self, session_id: str) -> dict[str, Any] | None:
+        sess = await self._guest.get_session(session_id)
+        if sess is not None:
+            return sess
+        return await self._primary.get_session(session_id)
+
+    async def update_session(
+        self, session_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if await self._guest.get_session(session_id) is not None:
+            return await self._guest.update_session(session_id, patch)
+        return await self._primary.update_session(session_id, patch)
+
+    async def delete_session(self, session_id: str) -> bool:
+        if await self._guest.get_session(session_id) is not None:
+            return await self._guest.delete_session(session_id)
+        return await self._primary.delete_session(session_id)
+
+    async def expire_stale_sessions(self, now_iso: str) -> int:
+        c1 = await self._guest.expire_stale_sessions(now_iso)
+        try:
+            c2 = await self._primary.expire_stale_sessions(now_iso)
+        except Exception:
+            c2 = 0
+        return c1 + c2
+
+    async def create_transfer(self, data: dict[str, Any]) -> dict[str, Any]:
+        target = self._guest if self._is_guest(data.get("sender_user_id")) else self._primary
+        return await target.create_transfer(data)
+
+    async def get_transfer(self, transfer_id: str) -> dict[str, Any] | None:
+        tr = await self._guest.get_transfer(transfer_id)
+        if tr is not None:
+            return tr
+        return await self._primary.get_transfer(transfer_id)
+
+    async def list_transfers(self, user_id: str) -> list[dict[str, Any]]:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.list_transfers(user_id)
+
+    async def update_transfer(
+        self, transfer_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if await self._guest.get_transfer(transfer_id) is not None:
+            return await self._guest.update_transfer(transfer_id, patch)
+        return await self._primary.update_transfer(transfer_id, patch)
+
+    async def list_expired_cloud_transfers(self, now_iso: str) -> list[dict[str, Any]]:
+        rows = await self._guest.list_expired_cloud_transfers(now_iso)
+        try:
+            rows.extend(await self._primary.list_expired_cloud_transfers(now_iso))
+        except Exception:
+            pass
+        return rows
+
+    async def create_share_link(self, data: dict[str, Any]) -> dict[str, Any]:
+        target = self._guest if self._is_guest(data.get("owner_user_id")) else self._primary
+        return await target.create_share_link(data)
+
+    async def get_share_by_hash(self, token_hash: str) -> dict[str, Any] | None:
+        s = await self._guest.get_share_by_hash(token_hash)
+        if s is not None:
+            return s
+        return await self._primary.get_share_by_hash(token_hash)
+
+    async def get_share_by_id(self, share_id: str) -> dict[str, Any] | None:
+        s = await self._guest.get_share_by_id(share_id)
+        if s is not None:
+            return s
+        return await self._primary.get_share_by_id(share_id)
+
+    async def update_share(
+        self, share_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if await self._guest.get_share_by_id(share_id) is not None:
+            return await self._guest.update_share(share_id, patch)
+        return await self._primary.update_share(share_id, patch)
+
+    async def list_shares(self, user_id: str) -> list[dict[str, Any]]:
+        target = self._guest if self._is_guest(user_id) else self._primary
+        return await target.list_shares(user_id)
+
+    async def delete_expired_shares(self, now_iso: str) -> int:
+        c1 = await self._guest.delete_expired_shares(now_iso)
+        try:
+            c2 = await self._primary.delete_expired_shares(now_iso)
+        except Exception:
+            c2 = 0
+        return c1 + c2

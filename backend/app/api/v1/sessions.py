@@ -19,6 +19,7 @@ from app.core.security import (
 from app.schemas.sessions import (
     SessionApprovalRequest,
     SessionCreateRequest,
+    SessionDirectInviteRequest,
     SessionJoinRequest,
     SessionResponse,
 )
@@ -177,6 +178,65 @@ async def join_session(
         pairing_method=updated["pairing_method"],
         expires_at=str(updated["expires_at"]),
         created_at=str(updated["created_at"]),
+    )
+
+
+@router.post("/invite", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
+async def direct_invite_device(
+    body: SessionDirectInviteRequest,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    repo: Annotated[DatabaseRepository, Depends(get_repo)],
+    redis_store: Annotated[RedisStore, Depends(get_redis)],
+) -> SessionResponse:
+    """One-tap Wi-Fi/LAN pairing invite targeting an online nearby device."""
+    my_device = await repo.get_device(body.device_id)
+    if not my_device or my_device["user_id"] != user.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid device")
+
+    target_device = await repo.get_device(body.target_device_id)
+    if not target_device:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target device offline")
+
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    # Target device acts as approver (creator_user_id) so approve_session authorizes target
+    session = await repo.create_session(
+        {
+            "creator_user_id": target_device["user_id"],
+            "creator_device_id": target_device["id"],
+            "peer_user_id": user.user_id,
+            "peer_device_id": my_device["id"],
+            "status": "pending_approval",
+            "pairing_method": "direct_invite",
+            "expires_at": expires_at,
+        }
+    )
+
+    await redis_store.publish_device_signal(
+        target_device["id"],
+        {
+            "type": "pairing_request",
+            "sessionId": session["id"],
+            "fromDeviceId": my_device["id"],
+            "targetDeviceId": target_device["id"],
+            "timestamp": utc_iso(),
+            "payload": {
+                "peerDeviceId": my_device["id"],
+                "peerDeviceName": my_device["device_name"],
+                "peerPlatform": my_device["platform"],
+            },
+        },
+    )
+
+    return SessionResponse(
+        id=session["id"],
+        creator_user_id=session["creator_user_id"],
+        creator_device_id=session["creator_device_id"],
+        peer_user_id=session.get("peer_user_id"),
+        peer_device_id=session.get("peer_device_id"),
+        status=session["status"],
+        pairing_method=session["pairing_method"],
+        expires_at=str(session["expires_at"]),
+        created_at=str(session["created_at"]),
     )
 
 

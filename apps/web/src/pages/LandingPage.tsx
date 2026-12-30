@@ -13,10 +13,10 @@ export function LandingPage() {
           </div>
           <div className="flex items-center gap-3">
             <Link
-              to="/auth"
+              to="/pair"
               className="px-3.5 py-1.5 rounded-md text-xs border border-[#303730] text-[#F4F6F0] hover:bg-[#202520]"
             >
-              Sign in
+              Pair Device
             </Link>
             <Link
               to="/dashboard"
@@ -51,7 +51,7 @@ export function LandingPage() {
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <Link
-                to="/auth"
+                to="/dashboard"
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-md text-sm font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684]"
               >
                 <span>Start Sharing</span>

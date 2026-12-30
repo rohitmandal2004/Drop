@@ -72,6 +72,19 @@ export class DropLinkApiClient implements CloudApiAdapter {
     return (await res.json()) as T;
   }
 
+  async createGuestSession(): Promise<{ accessToken: string; userId: string }> {
+    const res = await this.request<{
+      access_token: string;
+      user_id: string;
+    }>("/api/v1/auth/guest", {
+      method: "POST",
+    });
+    return {
+      accessToken: res.access_token,
+      userId: res.user_id,
+    };
+  }
+
   async getIceServers(): Promise<IceServerConfig[]> {
     const res = await this.request<{ ice_servers: IceServerConfig[] }>("/api/v1/ice-servers");
     return res.ice_servers;
@@ -201,6 +214,40 @@ export class DropLinkApiClient implements CloudApiAdapter {
         device_id: params.deviceId,
         pairing_code: params.pairingCode,
         qr_token: params.qrToken,
+      }),
+    });
+    return {
+      id: r.id,
+      creatorUserId: r.creator_user_id,
+      creatorDeviceId: r.creator_device_id,
+      peerUserId: r.peer_user_id,
+      peerDeviceId: r.peer_device_id,
+      status: r.status,
+      pairingMethod: r.pairing_method,
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+    };
+  }
+
+  async inviteDevice(params: {
+    deviceId: string;
+    targetDeviceId: string;
+  }): Promise<PairingSession> {
+    const r = await this.request<{
+      id: string;
+      creator_user_id: string;
+      creator_device_id: string;
+      peer_user_id?: string | null;
+      peer_device_id?: string | null;
+      status: PairingSession["status"];
+      pairing_method: PairingSession["pairingMethod"];
+      expires_at: string;
+      created_at: string;
+    }>("/api/v1/sessions/invite", {
+      method: "POST",
+      body: JSON.stringify({
+        device_id: params.deviceId,
+        target_device_id: params.targetDeviceId,
       }),
     });
     return {

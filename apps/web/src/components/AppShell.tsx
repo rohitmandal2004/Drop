@@ -41,6 +41,7 @@ const navItems = [
 export function AppShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const {
+    userEmail,
     currentDevice,
     wsConnected,
     connectionTransport,
@@ -57,6 +58,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   } = useAppStore();
 
   const [encryptE2ee, setEncryptE2ee] = useState(true);
+  const isGuest = !userEmail || userEmail === "Guest Device";
 
   const handleSignOut = async () => {
     droplinkRuntime.disconnect();
@@ -115,14 +117,25 @@ export function AppShell({ children }: { children: ReactNode }) {
               <p className="text-xs font-medium truncate">{currentDevice.name}</p>
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md text-xs text-[#92998F] hover:text-[#FF7474] hover:bg-[#202520] border border-[#303730] transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign out</span>
-          </button>
+          {isGuest ? (
+            <button
+              type="button"
+              onClick={() => navigate("/auth")}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md text-xs text-[#92998F] hover:text-[#B8F36B] hover:bg-[#202520] border border-[#303730] transition-colors"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Optional Sign In</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md text-xs text-[#92998F] hover:text-[#FF7474] hover:bg-[#202520] border border-[#303730] transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out</span>
+            </button>
+          )}
         </div>
       </aside>
 

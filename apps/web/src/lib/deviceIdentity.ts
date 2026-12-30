@@ -2,7 +2,7 @@ const FINGERPRINT_KEY = "droplink.device_fingerprint";
 const DEVICE_NAME_KEY = "droplink.device_name";
 
 export function getOrCreateDeviceFingerprint(): string {
-  const existing = localStorage.getItem(FINGERPRINT_KEY);
+  const existing = sessionStorage.getItem(FINGERPRINT_KEY);
   if (existing && existing.length >= 16) {
     return existing;
   }
@@ -10,7 +10,7 @@ export function getOrCreateDeviceFingerprint(): string {
   crypto.getRandomValues(bytes);
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const fp = `web-${hex}`;
-  localStorage.setItem(FINGERPRINT_KEY, fp);
+  sessionStorage.setItem(FINGERPRINT_KEY, fp);
   return fp;
 }
 
@@ -28,6 +28,8 @@ export function getDefaultDeviceName(): string {
     ? "Windows"
     : ua.includes("Android")
     ? "Android"
+    : ua.includes("iPhone") || ua.includes("iPad")
+    ? "iOS"
     : ua.includes("Mac")
     ? "macOS"
     : "Web";
