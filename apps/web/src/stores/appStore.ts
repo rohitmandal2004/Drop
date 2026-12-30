@@ -147,11 +147,15 @@ function loadInitialSound(): boolean {
 }
 
 function loadInitialAuth(): { token: string | null; userId: string | null; email: string | null } {
-  const token = sessionStorage.getItem(TOKEN_STORAGE_KEY);
-  const rawMeta = sessionStorage.getItem(USER_STORAGE_KEY);
+  const token =
+    localStorage.getItem(TOKEN_STORAGE_KEY) ?? sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  const rawMeta =
+    localStorage.getItem(USER_STORAGE_KEY) ?? sessionStorage.getItem(USER_STORAGE_KEY);
   if (!token || !rawMeta) return { token: null, userId: null, email: null };
   try {
     const parsed = JSON.parse(rawMeta) as { userId?: string; email?: string | null };
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    localStorage.setItem(USER_STORAGE_KEY, rawMeta);
     return { token, userId: parsed.userId ?? null, email: parsed.email ?? null };
   } catch {
     return { token: null, userId: null, email: null };
@@ -194,9 +198,11 @@ export const useAppStore = create<AppState>((set) => ({
 
   setAuth: ({ token, userId, email }) => {
     if (token && userId) {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-      sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ userId, email }));
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ userId, email }));
     } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(USER_STORAGE_KEY);
       sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       sessionStorage.removeItem(USER_STORAGE_KEY);
     }

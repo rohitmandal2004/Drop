@@ -103,7 +103,7 @@ export class SignalingClient {
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
         this.stopHeartbeat();
         this.ws = null;
         this.options.onConnectionChange?.(false);
@@ -111,7 +111,8 @@ export class SignalingClient {
           settled = true;
           reject(new Error("Signaling WebSocket closed before open"));
         }
-        if (!this.manuallyClosed) {
+        // Code 4000 means a newer tab on the same device superseded this socket
+        if (!this.manuallyClosed && ev?.code !== 4000) {
           this.scheduleReconnect();
         }
       };

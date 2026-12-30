@@ -359,7 +359,16 @@ class DropLinkRuntime {
     sig.on("nearby_devices", (env) => {
       const payload = env.payload as { devices?: NearbyDevice[] };
       if (Array.isArray(payload.devices)) {
-        useAppStore.getState().setNearbyDevices(payload.devices);
+        const myId = useAppStore.getState().currentDevice?.id ?? device.id;
+        const seenIds = new Set<string>();
+        const filtered = payload.devices.filter((d) => {
+          if (!d?.deviceId || d.deviceId === myId || seenIds.has(d.deviceId)) {
+            return false;
+          }
+          seenIds.add(d.deviceId);
+          return true;
+        });
+        useAppStore.getState().setNearbyDevices(filtered);
       }
     });
 

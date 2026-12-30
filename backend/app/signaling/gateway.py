@@ -335,9 +335,16 @@ async def signaling_endpoint(
 
     await websocket.accept()
     conn_id = str(uuid.uuid4())
-    active_conns: dict[str, str] = getattr(websocket.app.state, "active_device_conns", None) or {}
+    active_conns: dict[str, tuple[str, WebSocket]] = (
+        getattr(websocket.app.state, "active_device_conns", None) or {}
+    )
     websocket.app.state.active_device_conns = active_conns
-    active_conns[device_id] = conn_id
+    prev = active_conns.get(device_id)
+    active_conns[device_id] = (conn_id, websocket)
+    if prev is not None:
+        _, prev_ws = prev
+        with contextlib.suppress(Exception):
+            await prev_ws.close(code=4000, reason="superseded")
     websocket.app.state.active_ws_connections = (
         getattr(websocket.app.state, "active_ws_connections", 0) + 1
     )
@@ -469,7 +476,8 @@ async def signaling_endpoint(
         outbound_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await outbound_task
-        if active_conns.get(device_id) == conn_id:
+        current = active_conns.get(device_id)
+        if current is not None and current[0] == conn_id:
             active_conns.pop(device_id, None)
             remaining_lists = await asyncio.gather(
                 *(redis_store.leave_network_room(r, device_id) for r in rooms)

@@ -499,6 +499,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     : "";
 
   const transferList = useMemo(() => Object.values(activeTransfers), [activeTransfers]);
+  const visibleNearbyDevices = useMemo(
+    () => nearbyDevices.filter((d) => d.deviceId !== currentDevice?.id),
+    [nearbyDevices, currentDevice?.id]
+  );
   const hasFinishedTransfers = transferList.some(
     (t) => t.status === "completed" || t.status === "failed" || t.status === "cancelled"
   );
@@ -792,7 +796,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-mono text-[#9AA297] tabular-nums">
-                      {nearbyDevices.length} nearby
+                      {visibleNearbyDevices.length} nearby
                     </span>
                     <button
                       type="button"
@@ -806,7 +810,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   </div>
                 </div>
 
-                {nearbyDevices.length === 0 ? (
+                {visibleNearbyDevices.length === 0 ? (
                   <div className="p-6 rounded-lg bg-[#202520] border border-[#303730] text-center space-y-2">
                     <div className="w-8 h-8 rounded-full bg-[#191D19] border border-[#303730] flex items-center justify-center mx-auto">
                       <Wifi className="w-4 h-4 text-[#B8F36B] animate-pulse" />
@@ -821,7 +825,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   </div>
                 ) : (
                   <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
-                    {nearbyDevices.map((dev) => {
+                    {visibleNearbyDevices.map((dev) => {
                       const isInviting = invitingDeviceId === dev.deviceId;
                       return (
                         <button

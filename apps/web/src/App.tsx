@@ -58,6 +58,23 @@ export function App() {
 
   useEffect(() => {
     void connect();
+
+    const handleUnload = () => {
+      droplinkRuntime.disconnect();
+    };
+    const handlePageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted && !useAppStore.getState().wsConnected) {
+        void connect();
+      }
+    };
+    window.addEventListener("pagehide", handleUnload);
+    window.addEventListener("beforeunload", handleUnload);
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      window.removeEventListener("pagehide", handleUnload);
+      window.removeEventListener("beforeunload", handleUnload);
+      window.removeEventListener("pageshow", handlePageShow);
+    };
   }, [connect]);
 
   return (
