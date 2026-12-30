@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const MAX_FILENAME_LENGTH = 255;
-export const MIN_CHUNK_SIZE = 64 * 1024;
+export const MIN_CHUNK_SIZE = 16 * 1024;
 export const MAX_CHUNK_SIZE = 1024 * 1024;
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
 export const MIN_IN_FLIGHT_CHUNKS = 1;
@@ -84,7 +84,7 @@ export const pairingCodeSchema = z
       )
   );
 
-export const devicePlatformSchema = z.enum(["web", "windows", "android"]);
+export const devicePlatformSchema = z.enum(["web", "windows", "macos", "android", "ios"]);
 
 export const deviceRegistrationSchema = z.object({
   name: z.string().trim().min(1).max(100),

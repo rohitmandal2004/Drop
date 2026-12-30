@@ -5,7 +5,7 @@ export const FRAME_HEADER_BYTES = 16;
 export const CHUNK_SUBHEADER_BYTES = 64;
 
 export const DEFAULT_CHUNK_SIZE = 256 * 1024; // 256 KiB
-export const MIN_CHUNK_SIZE = 64 * 1024; // 64 KiB
+export const MIN_CHUNK_SIZE = 16 * 1024; // 16 KiB (universally safe for Safari/Firefox/Chrome SCTP)
 export const MAX_CHUNK_SIZE = 1024 * 1024; // 1 MiB
 export const DEFAULT_MAX_IN_FLIGHT = 8;
 export const MAX_IN_FLIGHT_LIMIT = 32;

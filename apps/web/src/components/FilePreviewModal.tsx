@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Download, X } from "lucide-react";
+import { Check, Copy, Download, Share2, X } from "lucide-react";
 import { formatBytes } from "@droplink/design-system";
+import { supportsNativeFileShare } from "../lib/deviceIdentity";
 import type { ReceivedFileResult } from "../stores/appStore";
 
 interface FilePreviewModalProps {
@@ -88,6 +89,26 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
 
   if (!file) return null;
 
+  const canShareFile =
+    supportsNativeFileShare() &&
+    Boolean(file.file) &&
+    (() => {
+      try {
+        return navigator.canShare({ files: [file.file!] });
+      } catch {
+        return false;
+      }
+    })();
+
+  const handleNativeShare = async () => {
+    if (!file.file) return;
+    try {
+      await navigator.share({ files: [file.file], title: file.name });
+    } catch {
+      // User dismissed share sheet
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -127,6 +148,16 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
                 <span className="hidden xs:inline sm:inline">{copied ? "Copied" : "Copy"}</span>
               </button>
             )}
+            {canShareFile && (
+              <button
+                type="button"
+                onClick={() => void handleNativeShare()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium border border-[#303730] bg-[#202520] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#B8F36B]" />
+                <span>Share</span>
+              </button>
+            )}
             <a
               href={file.downloadUrl}
               download={file.name}
@@ -158,6 +189,7 @@ export function FilePreviewModal({ file, onClose }: FilePreviewModalProps) {
             <video
               src={file.downloadUrl}
               controls
+              playsInline
               className="max-w-full max-h-[68dvh] rounded-lg"
             />
           )}

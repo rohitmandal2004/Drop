@@ -9,7 +9,10 @@ import type {
   TransportMode,
 } from "@droplink/shared-types";
 import { DEFAULT_CHUNK_SIZE, DEFAULT_MAX_IN_FLIGHT } from "@droplink/transfer-protocol";
+import { safeRandomUUID } from "../lib/deviceIdentity";
+import { removeOpfsTempFile } from "../lib/fileSink";
 import { loadRememberedDevices, type RememberedDevice } from "../lib/rememberedDevices";
+import { transferWakeLock } from "../lib/wakeLock";
 
 export interface ToastNotice {
   id: string;
@@ -71,6 +74,9 @@ export interface ReceivedFileResult {
   mimeType?: string;
   sizeBytes: number;
   downloadUrl: string;
+  file?: File;
+  opfsKey?: string;
+  storageMode?: "directory" | "opfs" | "memory";
   sha256: string;
   verified: boolean;
   receivedAt: string;
@@ -385,7 +391,7 @@ export const useAppStore = create<AppState>((set) => ({
   setPublicRoomCode: (publicRoomCode) => set({ publicRoomCode }),
   setRememberedDevices: (rememberedDevices) => set({ rememberedDevices }),
   pushToast: (message, kind = "info") => {
-    const id = crypto.randomUUID();
+    const id = safeRandomUUID();
     set((state) => ({
       toasts: [...state.toasts.slice(-3), { id, kind, message }],
     }));
@@ -449,16 +455,21 @@ export const useAppStore = create<AppState>((set) => ({
       },
     })),
   upsertTransferSnapshot: (snap) =>
-    set((state) => ({
-      activeTransfers: {
+    set((state) => {
+      const next = {
         ...state.activeTransfers,
         [snap.transferId]: snap,
-      },
-    })),
+      };
+      const activeCount = Object.values(next).filter((t) => t.status === "active").length;
+      transferWakeLock.setActiveTransfers(activeCount);
+      return { activeTransfers: next };
+    }),
   removeTransferSnapshot: (transferId) =>
     set((state) => {
       const next = { ...state.activeTransfers };
       delete next[transferId];
+      const activeCount = Object.values(next).filter((t) => t.status === "active").length;
+      transferWakeLock.setActiveTransfers(activeCount);
       return { activeTransfers: next };
     }),
   clearFinishedTransfers: () =>
@@ -473,6 +484,8 @@ export const useAppStore = create<AppState>((set) => ({
           next[id] = snap;
         }
       }
+      const activeCount = Object.values(next).filter((t) => t.status === "active").length;
+      transferWakeLock.setActiveTransfers(activeCount);
       return { activeTransfers: next };
     }),
   setTransferHistory: (transferHistory) => set({ transferHistory }),
@@ -486,6 +499,9 @@ export const useAppStore = create<AppState>((set) => ({
       for (const f of state.receivedFiles) {
         if (f.downloadUrl.startsWith("blob:")) {
           URL.revokeObjectURL(f.downloadUrl);
+        }
+        if (f.opfsKey) {
+          void removeOpfsTempFile(f.opfsKey);
         }
       }
       return { receivedFiles: [] };

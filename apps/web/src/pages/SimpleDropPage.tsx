@@ -39,6 +39,7 @@ import {
   QrCode,
   RefreshCw,
   Send,
+  Share2,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -54,6 +55,11 @@ import {
 import { formatBytes } from "@droplink/design-system";
 import { DropLinkLogo } from "../components/DropLinkLogo";
 import { TransferCard } from "../components/TransferCard";
+import {
+  isMobilePlatform,
+  supportsFolderPicker,
+  supportsNativeFileShare,
+} from "../lib/deviceIdentity";
 import { extractFilesFromDataTransfer } from "../lib/droppedFiles";
 import { apiClient, droplinkRuntime, PUBLIC_APP_URL } from "../lib/droplinkRuntime";
 import { consumeSharedIntake, usePwaInstall } from "../lib/pwa";
@@ -75,10 +81,13 @@ interface SimpleDropPageProps {
 function renderFileTypeIcon(name: string, mimeType?: string) {
   const mime = mimeType ?? "";
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  if (mime.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext)) {
+  if (
+    mime.startsWith("image/") ||
+    ["png", "jpg", "jpeg", "webp", "gif", "svg", "heic", "heif", "avif"].includes(ext)
+  ) {
     return <FileImage className="w-4 h-4 text-[#B8F36B] shrink-0" />;
   }
-  if (mime.startsWith("video/") || ["mp4", "webm", "mov", "mkv"].includes(ext)) {
+  if (mime.startsWith("video/") || ["mp4", "m4v", "webm", "mov", "mkv", "avi"].includes(ext)) {
     return <FileVideo className="w-4 h-4 text-[#B8F36B] shrink-0" />;
   }
   if (mime.startsWith("audio/") || ["mp3", "wav", "flac", "ogg", "m4a"].includes(ext)) {
@@ -222,6 +231,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const supportsSaveFolder =
     typeof window !== "undefined" &&
     "showDirectoryPicker" in (window as unknown as Record<string, unknown>);
+  const canPickFolder = useMemo(() => supportsFolderPicker(), []);
+  const canNativeShare = useMemo(() => supportsNativeFileShare(), []);
 
   // Reset mobile paired workspace tab when disconnecting
   useEffect(() => {
@@ -602,16 +613,40 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   };
 
-  const handleSaveAllReceived = () => {
-    for (const file of receivedFiles) {
-      if (!file.downloadUrl) continue;
-      const a = document.createElement("a");
-      a.href = file.downloadUrl;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+  const canShareSingleFile = useCallback(
+    (file: ReceivedFileResult): boolean => {
+      if (!canNativeShare || !file.file) return false;
+      try {
+        return navigator.canShare({ files: [file.file] });
+      } catch {
+        return false;
+      }
+    },
+    [canNativeShare]
+  );
+
+  const handleShareReceivedFile = async (file: ReceivedFileResult) => {
+    if (!file.file) return;
+    try {
+      await navigator.share({ files: [file.file], title: file.name });
+    } catch {
+      // User dismissed native share sheet
     }
+  };
+
+  const handleSaveAllReceived = () => {
+    const downloadable = receivedFiles.filter((f) => Boolean(f.downloadUrl));
+    // Stagger programmatic clicks so Safari (macOS/iOS) and Chrome don't block multi-file downloads
+    downloadable.forEach((file, idx) => {
+      window.setTimeout(() => {
+        const a = document.createElement("a");
+        a.href = file.downloadUrl;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }, idx * 250);
+    });
   };
 
   const handleDownloadZip = async () => {
@@ -959,7 +994,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   <div className="flex items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-8 h-8 rounded-md bg-[#202520] border border-[#303730] flex items-center justify-center shrink-0">
-                        {currentDevice.platform === "android" ? (
+                        {isMobilePlatform(currentDevice.platform) ? (
                           <Smartphone className="w-4 h-4 text-[#B8F36B]" />
                         ) : (
                           <Laptop className="w-4 h-4 text-[#B8F36B]" />
@@ -1318,7 +1353,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                             className="w-full px-2.5 py-2 rounded-lg border bg-[#B8F36B]/10 border-[#B8F36B]/35 flex items-center justify-between gap-2 text-left transition-colors"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              {dev.platform === "android" ? (
+                              {isMobilePlatform(dev.platform) ? (
                                 <Smartphone className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
                               ) : (
                                 <Laptop className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
@@ -1356,7 +1391,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            {dev.platform === "android" ? (
+                            {isMobilePlatform(dev.platform) ? (
                               <Smartphone className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
                             ) : (
                               <Laptop className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
@@ -1661,17 +1696,19 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         <Send className="w-3.5 h-3.5" />
                         <span>Choose Files</span>
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          folderInputRef.current?.click();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
-                      >
-                        <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
-                        <span>Send Folder</span>
-                      </button>
+                      {canPickFolder && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            folderInputRef.current?.click();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                        >
+                          <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
+                          <span>Send Folder</span>
+                        </button>
+                      )}
                     </div>
                   </section>
 
@@ -1801,6 +1838,17 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                     className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canShareSingleFile(file) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleShareReceivedFile(file)}
+                                    aria-label={`Share ${file.name}`}
+                                    title="Share / Save to Photos or Files"
+                                    className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#B8F36B] hover:border-[#B8F36B] transition-colors"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
                                   </button>
                                 )}
                                 {file.downloadUrl && (
@@ -1999,7 +2047,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-8 h-8 rounded-md bg-[#202520] border border-[#303730] flex items-center justify-center shrink-0">
-                          {currentDevice.platform === "android" ? (
+                          {isMobilePlatform(currentDevice.platform) ? (
                             <Smartphone className="w-4 h-4 text-[#B8F36B]" />
                           ) : (
                             <Laptop className="w-4 h-4 text-[#B8F36B]" />
@@ -2213,7 +2261,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 <div className="w-8 h-8 rounded-md bg-[#191D19] border border-[#303730] flex items-center justify-center shrink-0">
-                                  {dev.platform === "android" ? (
+                                  {isMobilePlatform(dev.platform) ? (
                                     <Smartphone className="w-4 h-4 text-[#B8F36B]" />
                                   ) : (
                                     <Laptop className="w-4 h-4 text-[#B8F36B]" />
@@ -2329,17 +2377,19 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                       <Send className="w-3.5 h-3.5" />
                       <span>Choose Files</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        folderInputRef.current?.click();
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
-                    >
-                      <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
-                      <span>Send Folder</span>
-                    </button>
+                    {canPickFolder && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          folderInputRef.current?.click();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                      >
+                        <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
+                        <span>Send Folder</span>
+                      </button>
+                    )}
                   </div>
                 </section>
               </div>
@@ -2581,6 +2631,17 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                   className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {canShareSingleFile(file) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleShareReceivedFile(file)}
+                                  aria-label={`Share ${file.name}`}
+                                  title="Share / Save to Photos or Files"
+                                  className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#B8F36B] hover:border-[#B8F36B] transition-colors"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
                                 </button>
                               )}
                               {file.downloadUrl && (

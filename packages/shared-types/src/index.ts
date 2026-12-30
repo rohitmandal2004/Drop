@@ -1,4 +1,4 @@
-export type DevicePlatform = "web" | "windows" | "android";
+export type DevicePlatform = "web" | "windows" | "macos" | "android" | "ios";
 
 export type TransportMode = "p2p" | "turn" | "cloud";
 

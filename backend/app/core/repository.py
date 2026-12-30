@@ -671,12 +671,24 @@ class SupabaseRepository:
             "last_seen_at": utc_iso(),
             "revoked_at": None,
         }
-        res = (
-            self._client.table("devices")
-            .upsert(payload, on_conflict="user_id,device_fingerprint")
-            .execute()
-        )
-        return res.data[0]
+        try:
+            res = (
+                self._client.table("devices")
+                .upsert(payload, on_conflict="user_id,device_fingerprint")
+                .execute()
+            )
+            return res.data[0]
+        except Exception as exc:
+            # Backward-compatible fallback if Supabase migration 0002 hasn't been applied yet
+            if payload["platform"] in ("ios", "macos") and "platform" in str(exc).lower():
+                fallback_payload = {**payload, "platform": "web"}
+                res = (
+                    self._client.table("devices")
+                    .upsert(fallback_payload, on_conflict="user_id,device_fingerprint")
+                    .execute()
+                )
+                return res.data[0]
+            raise
 
     async def list_devices(self, user_id: str) -> list[dict[str, Any]]:
         res = (

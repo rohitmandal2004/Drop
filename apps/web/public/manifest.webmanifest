@@ -2,7 +2,7 @@
   "id": "/",
   "name": "DropLink — Direct File Sharing",
   "short_name": "DropLink",
-  "description": "Direct device-to-device file, folder, and link sharing across Android, Windows, and Web with zero cloud storage.",
+  "description": "Direct device-to-device file, folder, and link sharing across iOS, Android, Windows, and macOS with zero cloud storage.",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",

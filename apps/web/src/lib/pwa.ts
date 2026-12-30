@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { isIosDevice } from "./deviceIdentity";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -76,15 +77,10 @@ function detectStandalone(): boolean {
   return mq || nav;
 }
 
-function detectIos(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /iPhone|iPad|iPod/i.test(navigator.userAgent);
-}
-
 export function usePwaInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState<boolean>(detectStandalone);
-  const isIos = detectIos();
+  const isIos = isIosDevice();
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {

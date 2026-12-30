@@ -53,3 +53,27 @@ def test_device_register_list_delete_and_ice_servers(client: TestClient) -> None
     deleted = client.delete(f"/api/v1/devices/{device['id']}", headers=headers)
     assert deleted.status_code == 204
     assert client.get("/api/v1/devices", headers=headers).json() == []
+
+
+def test_device_register_supports_ios_macos_windows_android(client: TestClient) -> None:
+    token = make_jwt("user-cross-os")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    for platform, name in [
+        ("ios", "iPhone Safari"),
+        ("android", "Pixel Chrome"),
+        ("windows", "Windows Edge"),
+        ("macos", "macOS Safari"),
+    ]:
+        reg = client.post(
+            "/api/v1/devices/register",
+            headers=headers,
+            json={
+                "name": name,
+                "platform": platform,
+                "device_fingerprint": f"fp-{platform}-1234567890",
+                "app_version": "0.1.0",
+            },
+        )
+        assert reg.status_code == 201
+        assert reg.json()["platform"] == platform

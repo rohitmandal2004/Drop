@@ -23,8 +23,10 @@ import {
   detectDevicePlatform,
   getDefaultDeviceName,
   getOrCreateDeviceFingerprint,
+  safeRandomUUID,
   setSavedDeviceName,
 } from "./deviceIdentity";
+import { clearAllOpfsTempFiles, createIncomingFileSink } from "./fileSink";
 import { discoverPublicIpv4Hint } from "./networkHint";
 import { RelayDataChannel } from "./relayDataChannel";
 import {
@@ -247,6 +249,7 @@ class DropLinkRuntime {
   ];
   private preferredSaveHandle: FileSystemDirectoryHandle | null = null;
   private bootstrapInFlight: Promise<void> | null = null;
+  private opfsCleanedOnStart = false;
 
   /**
    * Backward-compatible accessor returning the selected peer's TransferManager (or a fallback).
@@ -439,6 +442,11 @@ class DropLinkRuntime {
   private async doBootstrap(): Promise<void> {
     const state = useAppStore.getState();
     if (!state.accessToken) return;
+
+    if (!this.opfsCleanedOnStart) {
+      this.opfsCleanedOnStart = true;
+      void clearAllOpfsTempFiles();
+    }
 
     const device = await apiClient.registerDevice({
       name: getDefaultDeviceName(),
@@ -1230,7 +1238,7 @@ class DropLinkRuntime {
         return;
       }
       if (parsed.kind === "beam_text" && typeof parsed.text === "string" && parsed.text.trim()) {
-        const id = parsed.id ?? crypto.randomUUID();
+        const id = parsed.id ?? safeRandomUUID();
         const store = useAppStore.getState();
         const peerEntry = store.connectedPeers.find(
           (p) => p.sessionId === ctx.sessionId || p.peer.deviceId === ctx.remoteDeviceId
@@ -1295,10 +1303,6 @@ class DropLinkRuntime {
         })
     );
 
-    const chunksByFile = new Map<string, Array<{ offset: number; data: Uint8Array }>>();
-    const writableByFile = new Map<string, FileSystemWritableFileStream>();
-    const mimeByFile = new Map<string, string>();
-
     mgr.attachP2PReceiver({
       channel: receiverChannel,
       transportMode: mode,
@@ -1317,68 +1321,32 @@ class DropLinkRuntime {
       },
       createFileSink: async ({ fileId, name, sizeBytes }): Promise<ChunkSink> => {
         const inferredMime = inferMimeType(name);
-        mimeByFile.set(fileId, inferredMime);
-
-        if (this.preferredSaveHandle) {
-          const fh = await this.preferredSaveHandle.getFileHandle(name, { create: true });
-          const writable = await fh.createWritable();
-          writableByFile.set(fileId, writable);
-          return {
-            writeChunk: async (offset, data) => {
-              await writable.write({ type: "write", position: offset, data: data.slice() });
-            },
-            finalize: async (verified) => {
-              await writable.close();
-              writableByFile.delete(fileId);
-              mimeByFile.delete(fileId);
-              const store = useAppStore.getState();
-              store.addReceivedFile({
-                fileId,
-                name,
-                mimeType: inferredMime,
-                sizeBytes,
-                downloadUrl: "",
-                sha256: verified ? "Saved to folder · SHA-256 matched" : "Verification failed",
-                verified,
-                receivedAt: new Date().toISOString(),
-              });
-              if (verified) {
-                store.recordReceivedStats(1, sizeBytes);
-                if (store.soundEnabled) playReceiveChime();
-              }
-            },
-          };
-        }
-
-        const list: Array<{ offset: number; data: Uint8Array }> = [];
-        chunksByFile.set(fileId, list);
-        return {
-          writeChunk: async (offset, data) => {
-            list.push({ offset, data: data.slice() });
-          },
-          finalize: async (verified) => {
-            const ordered = (chunksByFile.get(fileId) ?? [])
-              .sort((a, b) => a.offset - b.offset)
-              .map(
-                (entry) =>
-                  entry.data.buffer.slice(
-                    entry.data.byteOffset,
-                    entry.data.byteOffset + entry.data.byteLength
-                  ) as ArrayBuffer
-              );
-            chunksByFile.delete(fileId);
-            const mime = mimeByFile.get(fileId) ?? "application/octet-stream";
-            mimeByFile.delete(fileId);
-            const blob = new Blob(ordered, { type: mime });
-            const downloadUrl = URL.createObjectURL(blob);
+        return createIncomingFileSink({
+          fileId,
+          name,
+          mimeType: inferredMime,
+          preferredSaveHandle: this.preferredSaveHandle,
+          onFinalized: (result, verified) => {
             const store = useAppStore.getState();
+            const statusText =
+              result.storageMode === "directory"
+                ? verified
+                  ? "Saved to folder · SHA-256 matched"
+                  : "Verification failed"
+                : verified
+                ? "SHA-256 matched"
+                : "SHA-256 mismatch";
+
             store.addReceivedFile({
               fileId,
               name,
-              mimeType: mime,
+              mimeType: inferredMime,
               sizeBytes,
-              downloadUrl,
-              sha256: verified ? "SHA-256 matched" : "SHA-256 mismatch",
+              downloadUrl: result.downloadUrl,
+              ...(result.file ? { file: result.file } : {}),
+              ...(result.opfsKey ? { opfsKey: result.opfsKey } : {}),
+              storageMode: result.storageMode,
+              sha256: statusText,
               verified,
               receivedAt: new Date().toISOString(),
             });
@@ -1387,7 +1355,7 @@ class DropLinkRuntime {
               if (store.soundEnabled) playReceiveChime();
             }
           },
-        };
+        });
       },
     });
 
@@ -1421,7 +1389,7 @@ class DropLinkRuntime {
 
     const payload: SidebandBeamPayload = {
       kind: "beam_text",
-      id: crypto.randomUUID(),
+      id: safeRandomUUID(),
       text,
       sentAt: new Date().toISOString(),
     };
@@ -1468,9 +1436,9 @@ class DropLinkRuntime {
     const slot = this.ensureRelayChannel(target.sessionId, target.peer.deviceId);
 
     const sources: ChunkSource[] = files.map((file) => ({
-      fileId: crypto.randomUUID(),
+      fileId: safeRandomUUID(),
       name: file.name,
-      mimeType: file.type || "application/octet-stream",
+      mimeType: file.type || inferMimeType(file.name),
       sizeBytes: file.size,
       readSlice: async (offset, length) => {
         const buf = await file.slice(offset, offset + length).arrayBuffer();
@@ -1504,9 +1472,21 @@ class DropLinkRuntime {
       useAppStore.getState().updatePeerTransport(target.sessionId, "turn", true);
     }
 
-    const transferId = crypto.randomUUID();
+    const transferId = safeRandomUUID();
     this.activeSenderTransferIds.add(transferId);
     const totalSentBytes = files.reduce((sum, f) => sum + f.size, 0);
+
+    // Negotiate a cross-browser safe chunk size (critical for Safari iOS/macOS <-> Chrome/Firefox SCTP)
+    let negotiatedChunkSize: number | undefined;
+    if (useRtc) {
+      const configuredChunk = useAppStore.getState().chunkSize;
+      const maxSctp = slot.connection?.maxSctpMessageSize ?? 65536;
+      const frameOverhead = FRAME_HEADER_BYTES + CHUNK_SUBHEADER_BYTES;
+      const maxPayload = Math.max(MIN_CHUNK_SIZE, maxSctp - frameOverhead);
+      const alignedCap = Math.max(MIN_CHUNK_SIZE, Math.floor(maxPayload / 4096) * 4096);
+      negotiatedChunkSize = Math.min(configuredChunk, alignedCap);
+    }
+
     try {
       await activeMgr.startP2PSend({
         transferId,
@@ -1516,6 +1496,7 @@ class DropLinkRuntime {
         channel: activeChannel,
         files: sources,
         transportMode: mode,
+        ...(negotiatedChunkSize ? { chunkSize: negotiatedChunkSize } : {}),
       });
       useAppStore.getState().recordSentStats(files.length, totalSentBytes);
     } finally {
@@ -1608,24 +1589,80 @@ function inferMimeType(name: string): string {
       return "image/gif";
     case "svg":
       return "image/svg+xml";
+    case "heic":
+      return "image/heic";
+    case "heif":
+      return "image/heif";
+    case "avif":
+      return "image/avif";
+    case "bmp":
+      return "image/bmp";
     case "pdf":
       return "application/pdf";
     case "txt":
     case "md":
-    case "csv":
+    case "log":
       return "text/plain";
+    case "csv":
+      return "text/csv";
+    case "html":
+    case "htm":
+      return "text/html";
     case "json":
       return "application/json";
     case "mp4":
+    case "m4v":
       return "video/mp4";
+    case "mov":
+      return "video/quicktime";
     case "webm":
       return "video/webm";
+    case "mkv":
+      return "video/x-matroska";
+    case "avi":
+      return "video/x-msvideo";
     case "mp3":
       return "audio/mpeg";
+    case "m4a":
+      return "audio/mp4";
     case "wav":
       return "audio/wav";
+    case "flac":
+      return "audio/flac";
+    case "ogg":
+      return "audio/ogg";
     case "zip":
       return "application/zip";
+    case "gz":
+    case "tgz":
+      return "application/gzip";
+    case "tar":
+      return "application/x-tar";
+    case "7z":
+      return "application/x-7z-compressed";
+    case "rar":
+      return "application/vnd.rar";
+    case "doc":
+      return "application/msword";
+    case "docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case "xls":
+      return "application/vnd.ms-excel";
+    case "xlsx":
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case "ppt":
+      return "application/vnd.ms-powerpoint";
+    case "pptx":
+      return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case "apk":
+      return "application/vnd.android.package-archive";
+    case "dmg":
+      return "application/x-apple-diskimage";
+    case "pkg":
+      return "application/octet-stream";
+    case "exe":
+    case "msi":
+      return "application/x-msdownload";
     default:
       return "application/octet-stream";
   }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CHUNK_SIZE,
+  devicePlatformSchema,
   expectedTotalChunks,
+  MIN_CHUNK_SIZE,
   pairingCodeSchema,
   sanitizeFilename,
   transferInitSchema,
@@ -105,5 +107,30 @@ describe("transferInitSchema", () => {
       timestamp: new Date().toISOString(),
     });
     expect(valid.chunkSize).toBe(262144);
+
+    // Safari / cross-browser smaller SCTP chunk size (e.g. 16 KiB or 60 KiB)
+    const safariChunk = transferInitSchema.parse({
+      version: 1,
+      type: "transfer_init",
+      transferId: "11111111-1111-4111-8111-111111111111",
+      sessionId: "22222222-2222-4222-8222-222222222222",
+      senderDeviceId: "33333333-3333-4333-8333-333333333333",
+      receiverDeviceId: "44444444-4444-4444-8444-444444444444",
+      chunkSize: MIN_CHUNK_SIZE,
+      maxInFlight: 8,
+      totalFiles: 1,
+      totalBytes: 65536,
+      resumeFromManifest: false,
+      timestamp: new Date().toISOString(),
+    });
+    expect(safariChunk.chunkSize).toBe(16384);
+  });
+});
+
+describe("devicePlatformSchema", () => {
+  it("accepts ios, android, windows, macos, and web", () => {
+    for (const p of ["ios", "android", "windows", "macos", "web"]) {
+      expect(devicePlatformSchema.parse(p)).toBe(p);
+    }
   });
 });

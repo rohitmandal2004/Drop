@@ -54,7 +54,13 @@ export class ConnectionManager {
   }
 
   get maxSctpMessageSize(): number {
-    return this.peerConnection?.sctp?.maxMessageSize ?? 262144;
+    const raw = this.peerConnection?.sctp?.maxMessageSize;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+      // Safe cross-browser baseline when SCTP maxMessageSize isn't reported yet (e.g. Safari/WebKit)
+      return 65536;
+    }
+    // Cap at 256 KiB even if peers like Firefox advertise 1 GiB
+    return Math.min(Math.floor(raw), 262144);
   }
 
   async initiateConnection(): Promise<void> {
@@ -143,19 +149,35 @@ export class ConnectionManager {
       this.attachDataChannel(event.channel);
     };
 
+    const handleConnected = () => {
+      if (this.state === "connected_p2p" || this.state === "connected_turn") {
+        return;
+      }
+      if (this.connectTimer) {
+        clearTimeout(this.connectTimer);
+        this.connectTimer = null;
+      }
+      void this.detectTransportMode(pc);
+    };
+
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
-        if (this.connectTimer) {
-          clearTimeout(this.connectTimer);
-          this.connectTimer = null;
-        }
-        void this.detectTransportMode(pc);
+        handleConnected();
       } else if (pc.connectionState === "failed") {
         this.setState("fallback_recommended", null);
       } else if (pc.connectionState === "disconnected") {
         void this.restartIce().catch(() => {
           this.setState("fallback_recommended", null);
         });
+      }
+    };
+
+    // Safari / WebKit (iOS & macOS) can fire iceConnectionState before connectionState
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        handleConnected();
+      } else if (pc.iceConnectionState === "failed") {
+        this.setState("fallback_recommended", null);
       }
     };
 

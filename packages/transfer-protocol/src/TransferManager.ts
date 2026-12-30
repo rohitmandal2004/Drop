@@ -63,6 +63,8 @@ export class TransferManager {
     channel: DataChannelLike;
     files: ChunkSource[];
     transportMode?: Extract<TransportMode, "p2p" | "turn">;
+    chunkSize?: number;
+    maxInFlight?: number;
   }): Promise<void> {
     const mode = params.transportMode ?? "p2p";
     const totalBytes = params.files.reduce((sum, f) => sum + f.sizeBytes, 0);
@@ -135,8 +137,8 @@ export class TransferManager {
         senderDeviceId: params.senderDeviceId,
         receiverDeviceId: params.receiverDeviceId,
         files: params.files,
-        chunkSize: this.chunkSize,
-        maxInFlight: this.maxInFlight,
+        chunkSize: params.chunkSize ?? this.chunkSize,
+        maxInFlight: params.maxInFlight ?? this.maxInFlight,
       });
     } catch (err) {
       const current = this.snapshots.get(params.transferId);

@@ -42,15 +42,25 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
         return;
       }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" } },
+            audio: false,
+          });
+        } catch {
+          // Fallback for Windows/macOS laptops or devices without rear camera metadata
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         const video = videoRef.current;
         if (!video) return;
+        video.setAttribute("playsinline", "true");
         video.srcObject = stream;
         await video.play();
 
@@ -136,7 +146,13 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
           </div>
         ) : (
           <div className="relative overflow-hidden rounded-lg bg-[#101210] border border-[#303730] aspect-square max-h-[55dvh] mx-auto w-full">
-            <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover"
+            />
             <canvas ref={canvasRef} className="hidden" />
             {/* Scanning frame reticle */}
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
