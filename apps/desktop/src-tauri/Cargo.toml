@@ -1,0 +1,23 @@
+[package]
+name = "droplink-desktop"
+version = "0.1.0"
+description = "DropLink Windows Desktop Client"
+authors = ["DropLink"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.3", features = ["tray-icon"] }
+tauri-plugin-dialog = "2.2"
+tauri-plugin-notification = "2.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["full"] }
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1.15", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"

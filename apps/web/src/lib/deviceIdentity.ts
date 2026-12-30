@@ -1,0 +1,42 @@
+const FINGERPRINT_KEY = "droplink.device_fingerprint";
+const DEVICE_NAME_KEY = "droplink.device_name";
+
+export function getOrCreateDeviceFingerprint(): string {
+  const existing = localStorage.getItem(FINGERPRINT_KEY);
+  if (existing && existing.length >= 16) {
+    return existing;
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const fp = `web-${hex}`;
+  localStorage.setItem(FINGERPRINT_KEY, fp);
+  return fp;
+}
+
+export function getDefaultDeviceName(): string {
+  const saved = localStorage.getItem(DEVICE_NAME_KEY);
+  if (saved) return saved;
+  const ua = navigator.userAgent;
+  let browser = "Browser";
+  if (ua.includes("Edg")) browser = "Edge";
+  else if (ua.includes("Chrome")) browser = "Chrome";
+  else if (ua.includes("Firefox")) browser = "Firefox";
+  else if (ua.includes("Safari")) browser = "Safari";
+
+  const os = ua.includes("Windows")
+    ? "Windows"
+    : ua.includes("Android")
+    ? "Android"
+    : ua.includes("Mac")
+    ? "macOS"
+    : "Web";
+
+  const name = `${browser} on ${os}`;
+  localStorage.setItem(DEVICE_NAME_KEY, name);
+  return name;
+}
+
+export function setSavedDeviceName(name: string): void {
+  localStorage.setItem(DEVICE_NAME_KEY, name.trim());
+}

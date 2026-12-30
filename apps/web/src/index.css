@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --dl-bg: #101210;
+    --dl-secondary: #191D19;
+    --dl-card: #202520;
+    --dl-primary: #B8F36B;
+    --dl-text: #F4F6F0;
+    --dl-muted: #92998F;
+    --dl-border: #303730;
+    --dl-success: #75D69A;
+    --dl-error: #FF7474;
+    color-scheme: dark;
+  }
+
+  html,
+  body {
+    background-color: #101210;
+    color: #F4F6F0;
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #101210;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #303730;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #424B42;
+}

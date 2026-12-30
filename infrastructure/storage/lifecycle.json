@@ -1,0 +1,17 @@
+{
+  "Rules": [
+    {
+      "ID": "droplink-expire-temporary-transfers",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "transfers/"
+      },
+      "Expiration": {
+        "Days": 7
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}
