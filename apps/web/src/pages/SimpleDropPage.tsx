@@ -182,11 +182,15 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [installGuideMode, setInstallGuideMode] = useState<"ios" | "manual" | null>(null);
   const [sharedQueueFiles, setSharedQueueFiles] = useState<File[]>([]);
   const [sharedQueueText, setSharedQueueText] = useState<string | null>(null);
+  const [pairedMobileTab, setPairedMobileTab] = useState<"files" | "messages">("files");
+  const [unreadBeamCount, setUnreadBeamCount] = useState(0);
 
   const { isStandalone, hasNativePrompt, triggerInstall } = usePwaInstall();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const beamFeedEndRef = useRef<HTMLDivElement | null>(null);
+  const prevBeamCountRef = useRef(0);
   const autoJoinedRef = useRef(false);
   const dragCounterRef = useRef(0);
 
@@ -195,6 +199,44 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const supportsSaveFolder =
     typeof window !== "undefined" &&
     "showDirectoryPicker" in (window as unknown as Record<string, unknown>);
+
+  // Reset mobile paired workspace tab when disconnecting
+  useEffect(() => {
+    if (!isPaired) {
+      setPairedMobileTab("files");
+      setUnreadBeamCount(0);
+    }
+  }, [isPaired]);
+
+  // Track unread peer messages on mobile and auto-scroll message feed
+  useEffect(() => {
+    const prev = prevBeamCountRef.current;
+    if (beamMessages.length === 0) {
+      setUnreadBeamCount(0);
+      prevBeamCountRef.current = 0;
+      return;
+    }
+    if (beamMessages.length > prev) {
+      const added = beamMessages.slice(0, beamMessages.length - prev);
+      const receivedAdded = added.filter((m) => m.direction === "received").length;
+      if (receivedAdded > 0 && pairedMobileTab !== "messages") {
+        setUnreadBeamCount((count) => count + receivedAdded);
+      }
+      requestAnimationFrame(() => {
+        beamFeedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    }
+    prevBeamCountRef.current = beamMessages.length;
+  }, [beamMessages, pairedMobileTab]);
+
+  useEffect(() => {
+    if (pairedMobileTab === "messages") {
+      setUnreadBeamCount(0);
+      requestAnimationFrame(() => {
+        beamFeedEndRef.current?.scrollIntoView({ behavior: "auto", block: "nearest" });
+      });
+    }
+  }, [pairedMobileTab]);
 
   // Auto-generate a QR pairing session as soon as the device connects
   useEffect(() => {
@@ -561,6 +603,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     : "";
 
   const transferList = useMemo(() => Object.values(activeTransfers), [activeTransfers]);
+  const chronologicalBeamMessages = useMemo(
+    () => [...beamMessages].reverse(),
+    [beamMessages]
+  );
   const visibleNearbyDevices = useMemo(
     () => nearbyDevices.filter((d) => d.deviceId !== currentDevice?.id),
     [nearbyDevices, currentDevice?.id]
@@ -1128,182 +1174,345 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           </div>
         )}
 
-        {/* Step 2: Drop & Send Files */}
-        <section
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-          onClick={() => fileInputRef.current?.click()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
-          role="button"
-          tabIndex={0}
-          aria-label="Choose or drop files to share"
-          className={`rounded-xl border-2 border-dashed p-8 sm:p-12 text-center cursor-pointer transition-colors ${
-            dragging
-              ? "border-[#B8F36B] bg-[#B8F36B]/10"
-              : isPaired
-              ? "border-[#B8F36B]/60 bg-[#191D19] hover:border-[#B8F36B] hover:bg-[#191D19]/80"
-              : "border-[#303730] bg-[#191D19] hover:border-[#424B42]"
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            onChange={onFileInput}
-            className="hidden"
-          />
-          <input
-            ref={folderInputRef}
-            type="file"
-            webkitdirectory=""
-            multiple
-            onChange={onFileInput}
-            className="hidden"
-          />
-          <div className="w-12 h-12 rounded-xl bg-[#202520] border border-[#303730] flex items-center justify-center mx-auto mb-3">
-            <UploadCloud className="w-6 h-6 text-[#B8F36B]" />
-          </div>
-          <p className="text-sm sm:text-base font-medium">
-            {isPaired
-              ? "Drop files or folders anywhere, paste an image, or click to send"
-              : "Connect to a device above, then drop files or folders here to share"}
-          </p>
-          <p className="text-xs text-[#9AA297] mt-1.5">
-            Direct WebRTC DataChannel · DTLS encrypted · SHA-256 verified · Ctrl+V paste supported
-          </p>
-          <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors">
-              <Send className="w-3.5 h-3.5" />
-              <span>Choose Files</span>
-            </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                folderInputRef.current?.click();
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+        {/* Step 2: Paired Workspace (Files + Instant Messages side-by-side on desktop, tabbed on mobile) */}
+        {isPaired ? (
+          <div className="space-y-3.5">
+            {/* Mobile Workspace Switcher: keeps Instant Messages at the top of the workspace instead of below the fold */}
+            <div
+              role="tablist"
+              aria-label="Paired workspace view"
+              className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#191D19] border border-[#303730] md:hidden"
             >
-              <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
-              <span>Send Folder</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Quick P2P Text & Link Beam (when paired) */}
-        {isPaired && (
-          <section className="bg-[#191D19] border border-[#303730] rounded-xl p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#B8F36B]" />
-                <h2 className="text-sm font-semibold">Instant Text &amp; Link Beam</h2>
-              </div>
-              {beamMessages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => clearBeamMessages()}
-                  className="text-xs text-[#9AA297] hover:text-[#F4F6F0] transition-colors"
-                >
-                  Clear ({beamMessages.length})
-                </button>
-              )}
-            </div>
-
-            <form onSubmit={(e) => void handleSendBeam(e)} className="flex gap-2 items-start">
-              <textarea
-                rows={1}
-                value={beamInput}
-                onChange={(e) => setBeamInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendBeam();
-                  }
-                }}
-                placeholder="Beam a URL, Wi-Fi password, 2FA code, or snippet directly to your peer..."
-                aria-label="Text or link to beam"
-                className="flex-1 resize-none rounded-md bg-[#101210] border border-[#303730] px-3 py-2 text-xs text-[#F4F6F0] placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors min-h-[36px]"
-              />
               <button
-                type="submit"
-                disabled={beaming || !beamInput.trim()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] disabled:opacity-50 transition-colors shrink-0"
+                type="button"
+                role="tab"
+                aria-selected={pairedMobileTab === "files"}
+                onClick={() => setPairedMobileTab("files")}
+                className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  pairedMobileTab === "files"
+                    ? "bg-[#B8F36B] text-[#101210]"
+                    : "text-[#9AA297] hover:text-[#F4F6F0]"
+                }`}
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>Beam</span>
+                <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+                <span>Files &amp; Folders</span>
               </button>
-            </form>
-
-            {beamMessages.length > 0 && (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
-                {beamMessages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`p-3 rounded-lg border flex items-start justify-between gap-3 ${
-                      msg.direction === "received"
-                        ? "bg-[#202520] border-[#B8F36B]/30"
-                        : "bg-[#151815] border-[#303730]"
+              <button
+                type="button"
+                role="tab"
+                aria-selected={pairedMobileTab === "messages"}
+                onClick={() => {
+                  setPairedMobileTab("messages");
+                  setUnreadBeamCount(0);
+                }}
+                className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  pairedMobileTab === "messages"
+                    ? "bg-[#B8F36B] text-[#101210]"
+                    : "text-[#9AA297] hover:text-[#F4F6F0]"
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>Messages</span>
+                {unreadBeamCount > 0 ? (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono font-bold tabular-nums bg-[#B8F36B] text-[#101210]">
+                    {unreadBeamCount}
+                  </span>
+                ) : beamMessages.length > 0 ? (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono tabular-nums ${
+                      pairedMobileTab === "messages"
+                        ? "bg-[#101210]/15 text-[#101210]"
+                        : "bg-[#202520] text-[#9AA297]"
                     }`}
                   >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 text-[11px] font-mono text-[#9AA297]">
-                        <span
-                          className={
-                            msg.direction === "received" ? "text-[#B8F36B]" : "text-[#9AA297]"
-                          }
-                        >
-                          {msg.direction === "received" ? "FROM PEER" : "SENT"}
-                        </span>
-                        <span>·</span>
-                        <span>{new Date(msg.sentAt).toLocaleTimeString()}</span>
+                    {beamMessages.length}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+
+            <div className="grid md:grid-cols-12 gap-5 items-stretch">
+              {/* Drop & Send Files */}
+              <section
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={onDrop}
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                aria-label="Choose or drop files to share"
+                className={`${
+                  pairedMobileTab === "files" ? "flex" : "hidden md:flex"
+                } md:col-span-7 flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 sm:p-8 min-h-[250px] md:min-h-[340px] text-center cursor-pointer transition-colors ${
+                  dragging
+                    ? "border-[#B8F36B] bg-[#B8F36B]/10"
+                    : "border-[#B8F36B]/55 bg-[#191D19] hover:border-[#B8F36B] hover:bg-[#191D19]/80"
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  onChange={onFileInput}
+                  className="hidden"
+                />
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  webkitdirectory=""
+                  multiple
+                  onChange={onFileInput}
+                  className="hidden"
+                />
+                <div className="w-11 h-11 rounded-xl bg-[#202520] border border-[#303730] flex items-center justify-center mb-3.5">
+                  <UploadCloud className="w-5 h-5 text-[#B8F36B]" />
+                </div>
+                <p className="text-sm sm:text-base font-medium max-w-sm">
+                  Drop files or folders anywhere, paste an image, or tap to send
+                </p>
+                <p className="text-xs text-[#9AA297] mt-1.5 max-w-sm">
+                  Direct WebRTC DataChannel · DTLS encrypted · SHA-256 verified · Ctrl+V paste
+                </p>
+                <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors">
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Choose Files</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      folderInputRef.current?.click();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                  >
+                    <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
+                    <span>Send Folder</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Instant Messages & Links Panel */}
+              <section
+                aria-label="Instant Messages"
+                className={`${
+                  pairedMobileTab === "messages" ? "flex" : "hidden md:flex"
+                } md:col-span-5 flex-col bg-[#191D19] border border-[#303730] rounded-xl overflow-hidden min-h-[300px] md:min-h-[340px] max-h-[420px]`}
+              >
+                <div className="px-4 py-3 border-b border-[#303730] flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MessageSquare className="w-4 h-4 text-[#B8F36B] shrink-0" />
+                    <h2 className="text-sm font-semibold truncate">Instant Messages</h2>
+                  </div>
+                  {beamMessages.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => clearBeamMessages()}
+                      className="text-xs text-[#9AA297] hover:text-[#F4F6F0] transition-colors shrink-0"
+                    >
+                      Clear ({beamMessages.length})
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-mono text-[#9AA297] shrink-0">
+                      Direct · E2E
+                    </span>
+                  )}
+                </div>
+
+                {/* Chronological Message Feed */}
+                <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
+                  {chronologicalBeamMessages.length === 0 ? (
+                    <div className="h-full min-h-[150px] flex flex-col items-center justify-center text-center px-3 space-y-2">
+                      <div className="w-9 h-9 rounded-full bg-[#202520] border border-[#303730] flex items-center justify-center">
+                        <MessageSquare className="w-4 h-4 text-[#B8F36B]" />
                       </div>
-                      <p className="text-xs text-[#F4F6F0] whitespace-pre-wrap break-words font-mono">
-                        {msg.text}
+                      <p className="text-xs font-medium text-[#F4F6F0]">No messages yet</p>
+                      <p className="text-[11px] text-[#9AA297] leading-relaxed max-w-[230px]">
+                        Send links, Wi-Fi passwords, or quick notes straight to{" "}
+                        {pairedPeer?.name ?? "your peer"}.
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {msg.isUrl && (
-                        <a
-                          href={msg.text.trim()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                  ) : (
+                    chronologicalBeamMessages.map((msg) => {
+                      const isReceived = msg.direction === "received";
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`max-w-[92%] rounded-xl px-3 py-2.5 border ${
+                            isReceived
+                              ? "mr-auto rounded-tl-xs bg-[#202520] border-[#303730]"
+                              : "ml-auto rounded-tr-xs bg-[#B8F36B]/10 border-[#B8F36B]/30"
+                          }`}
                         >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>Open</span>
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(msg.text);
-                          setCopiedBeamId(msg.id);
-                          setTimeout(() => setCopiedBeamId(null), 1500);
-                        }}
-                        aria-label="Copy beamed text"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
-                      >
-                        {copiedBeamId === msg.id ? (
-                          <Check className="w-3 h-3 text-[#75D69A]" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{copiedBeamId === msg.id ? "Copied" : "Copy"}</span>
-                      </button>
-                    </div>
+                          <div
+                            className={`flex items-center gap-2 text-[10px] mb-1 ${
+                              isReceived ? "justify-between" : "justify-end"
+                            }`}
+                          >
+                            <span
+                              className={`font-medium truncate ${
+                                isReceived ? "text-[#B8F36B]" : "text-[#F4F6F0]"
+                              }`}
+                            >
+                              {isReceived ? pairedPeer?.name ?? "Peer" : "You"}
+                            </span>
+                            <span className="font-mono text-[#9AA297] tabular-nums shrink-0">
+                              {new Date(msg.sentAt).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-xs text-[#F4F6F0] whitespace-pre-wrap leading-relaxed ${
+                              msg.isUrl ? "font-mono text-[11px] break-all" : "break-words"
+                            }`}
+                          >
+                            {msg.text}
+                          </p>
+                          <div
+                            className={`mt-2 flex items-center gap-1.5 flex-wrap ${
+                              isReceived ? "justify-start" : "justify-end"
+                            }`}
+                          >
+                            {msg.isUrl && (
+                              <a
+                                href={msg.text.trim()}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Open</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(msg.text);
+                                setCopiedBeamId(msg.id);
+                                setTimeout(() => setCopiedBeamId(null), 1500);
+                              }}
+                              aria-label="Copy beamed text"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                            >
+                              {copiedBeamId === msg.id ? (
+                                <Check className="w-3 h-3 text-[#75D69A]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedBeamId === msg.id ? "Copied" : "Copy"}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={beamFeedEndRef} />
+                </div>
+
+                {/* Docked Composer Bar */}
+                <form
+                  onSubmit={(e) => void handleSendBeam(e)}
+                  className="p-2.5 border-t border-[#303730] bg-[#151815] shrink-0"
+                >
+                  <div className="flex items-center gap-2 rounded-lg bg-[#101210] border border-[#303730] focus-within:border-[#B8F36B] pl-3 pr-1.5 py-1.5 transition-colors">
+                    <input
+                      type="text"
+                      value={beamInput}
+                      onChange={(e) => setBeamInput(e.target.value)}
+                      placeholder="Beam a URL, Wi-Fi password..."
+                      aria-label="Text or link to beam"
+                      className="flex-1 min-w-0 bg-transparent text-xs text-[#F4F6F0] placeholder:text-[#9AA297] focus:outline-none py-1"
+                    />
+                    <button
+                      type="submit"
+                      disabled={beaming || !beamInput.trim()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] disabled:opacity-45 transition-colors shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Beam</span>
+                    </button>
                   </div>
-                ))}
-              </div>
-            )}
+                </form>
+              </section>
+            </div>
+          </div>
+        ) : (
+          /* Unpaired Drop Zone */
+          <section
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            role="button"
+            tabIndex={0}
+            aria-label="Choose or drop files to share"
+            className={`rounded-xl border-2 border-dashed p-6 sm:p-8 text-center cursor-pointer transition-colors ${
+              dragging
+                ? "border-[#B8F36B] bg-[#B8F36B]/10"
+                : "border-[#303730] bg-[#191D19] hover:border-[#424B42]"
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              onChange={onFileInput}
+              className="hidden"
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              webkitdirectory=""
+              multiple
+              onChange={onFileInput}
+              className="hidden"
+            />
+            <div className="w-11 h-11 rounded-xl bg-[#202520] border border-[#303730] flex items-center justify-center mx-auto mb-3">
+              <UploadCloud className="w-5 h-5 text-[#B8F36B]" />
+            </div>
+            <p className="text-sm sm:text-base font-medium">
+              Connect to a device above, then drop files or folders here to share
+            </p>
+            <p className="text-xs text-[#9AA297] mt-1.5">
+              Direct WebRTC DataChannel · DTLS encrypted · SHA-256 verified · Ctrl+V paste supported
+            </p>
+            <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors">
+                <Send className="w-3.5 h-3.5" />
+                <span>Choose Files</span>
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  folderInputRef.current?.click();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+              >
+                <FolderUp className="w-3.5 h-3.5 text-[#B8F36B]" />
+                <span>Send Folder</span>
+              </button>
+            </div>
           </section>
         )}
 
