@@ -16,10 +16,12 @@ import {
 } from "@droplink/transfer-protocol";
 import { useAppStore } from "../stores/appStore";
 import {
+  detectDevicePlatform,
   getDefaultDeviceName,
   getOrCreateDeviceFingerprint,
   setSavedDeviceName,
 } from "./deviceIdentity";
+import { discoverPublicIpv4Hint } from "./networkHint";
 import { playBeamChime, playConnectedChime, playReceiveChime } from "./soundEffects";
 
 interface SidebandBeamPayload {
@@ -27,6 +29,11 @@ interface SidebandBeamPayload {
   id: string;
   text: string;
   sentAt: string;
+}
+
+interface SidebandRenamePayload {
+  kind: "peer_rename";
+  name: string;
 }
 
 function looksLikeUrl(text: string): boolean {
@@ -286,7 +293,7 @@ class DropLinkRuntime {
 
     const device = await apiClient.registerDevice({
       name: getDefaultDeviceName(),
-      platform: "web",
+      platform: detectDevicePlatform(),
       deviceFingerprint: getOrCreateDeviceFingerprint(),
       appVersion: "0.1.0",
     });
@@ -302,6 +309,25 @@ class DropLinkRuntime {
       this.signaling.disconnect();
     }
 
+    let cachedIpv4Hint: string | null = null;
+    const sendIpv4Hint = (sigClient: SignalingClient) => {
+      if (cachedIpv4Hint) {
+        sigClient.send({
+          type: "room_hint",
+          payload: { publicIpv4: cachedIpv4Hint },
+        });
+        return;
+      }
+      void discoverPublicIpv4Hint(this.iceServers).then((ip) => {
+        if (!ip || !sigClient.isConnected) return;
+        cachedIpv4Hint = ip;
+        sigClient.send({
+          type: "room_hint",
+          payload: { publicIpv4: ip },
+        });
+      });
+    };
+
     const sig = new SignalingClient({
       wsUrl: `${WS_BASE_URL}/ws/signaling`,
       deviceId: device.id,
@@ -311,6 +337,7 @@ class DropLinkRuntime {
         if (connected) {
           useAppStore.getState().setServerWaking(false);
           useAppStore.getState().setConnectionError(null);
+          sendIpv4Hint(sig);
         }
       },
     });
@@ -342,13 +369,17 @@ class DropLinkRuntime {
       const store = useAppStore.getState();
       const active = store.activeSession;
       if (active && env.sessionId === active.id) {
+        const payload = env.payload as {
+          peerDeviceName?: string;
+          peerPlatform?: string;
+        };
         store.setActiveSession({ ...active, status: "paired" });
-        if (!store.pairedPeer && env.fromDeviceId) {
+        if (env.fromDeviceId) {
           const nearby = store.nearbyDevices.find((d) => d.deviceId === env.fromDeviceId);
           store.setPairedPeer({
             deviceId: env.fromDeviceId,
-            name: nearby?.name ?? "Connected Device",
-            platform: nearby?.platform ?? "web",
+            name: payload.peerDeviceName ?? nearby?.name ?? store.pairedPeer?.name ?? "Connected Device",
+            platform: payload.peerPlatform ?? nearby?.platform ?? store.pairedPeer?.platform ?? "web",
           });
         }
         store.setStatusBanner({
@@ -386,15 +417,40 @@ class DropLinkRuntime {
     useAppStore.getState().setWsConnected(true);
     useAppStore.getState().setServerWaking(false);
     useAppStore.getState().setConnectionError(null);
+    sendIpv4Hint(sig);
   }
 
   async renameDevice(nextName: string): Promise<void> {
-    const trimmed = nextName.trim();
+    const trimmed = nextName.trim().slice(0, 40);
     if (!trimmed) return;
     setSavedDeviceName(trimmed);
-    if (useAppStore.getState().accessToken) {
-      await this.bootstrapDeviceAndSignaling();
+    const state = useAppStore.getState();
+    if (!state.accessToken) return;
+
+    if (this.signaling?.isConnected && state.currentDevice) {
+      const updated = await apiClient.registerDevice({
+        name: trimmed,
+        platform: state.currentDevice.platform ?? detectDevicePlatform(),
+        deviceFingerprint: getOrCreateDeviceFingerprint(),
+        appVersion: "0.1.0",
+      });
+      state.setCurrentDevice(updated);
+      this.signaling.send({
+        type: "device_rename",
+        payload: { name: trimmed },
+      });
+      if (this.dataChannel?.readyState === "open") {
+        const peerRename: SidebandRenamePayload = { kind: "peer_rename", name: trimmed };
+        this.dataChannel.send(JSON.stringify(peerRename));
+      }
+      state.setStatusBanner({
+        kind: "success",
+        message: `Device renamed to "${trimmed}".`,
+      });
+      return;
     }
+
+    await this.bootstrapDeviceAndSignaling();
   }
 
   async approvePairing(sessionId: string, peerDeviceId: string, approved: boolean): Promise<void> {
@@ -610,7 +666,14 @@ class DropLinkRuntime {
       () => this.activeSenderTransferIds,
       (rawText) => {
         try {
-          const parsed = JSON.parse(rawText) as Partial<SidebandBeamPayload>;
+          const parsed = JSON.parse(rawText) as Partial<SidebandBeamPayload | SidebandRenamePayload>;
+          if (parsed.kind === "peer_rename" && typeof parsed.name === "string" && parsed.name.trim()) {
+            const store = useAppStore.getState();
+            if (store.pairedPeer) {
+              store.setPairedPeer({ ...store.pairedPeer, name: parsed.name.trim() });
+            }
+            return;
+          }
           if (parsed.kind === "beam_text" && typeof parsed.text === "string" && parsed.text.trim()) {
             const store = useAppStore.getState();
             store.addBeamMessage({

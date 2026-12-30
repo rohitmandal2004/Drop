@@ -1,3 +1,5 @@
+import type { DevicePlatform } from "@droplink/shared-types";
+
 const FINGERPRINT_KEY = "droplink.device_fingerprint";
 const DEVICE_NAME_KEY = "droplink.device_name";
 
@@ -14,6 +16,13 @@ export function getOrCreateDeviceFingerprint(): string {
   return fp;
 }
 
+export function detectDevicePlatform(): DevicePlatform {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return "android";
+  if (/Windows/i.test(ua)) return "windows";
+  return "web";
+}
+
 export function getDefaultDeviceName(): string {
   const saved = localStorage.getItem(DEVICE_NAME_KEY);
   if (saved) return saved;
@@ -24,17 +33,17 @@ export function getDefaultDeviceName(): string {
   else if (ua.includes("Firefox")) browser = "Firefox";
   else if (ua.includes("Safari")) browser = "Safari";
 
-  const os = ua.includes("Windows")
-    ? "Windows"
-    : ua.includes("Android")
+  const os = /Android/i.test(ua)
     ? "Android"
-    : ua.includes("iPhone") || ua.includes("iPad")
+    : /iPhone|iPad/i.test(ua)
     ? "iOS"
-    : ua.includes("Mac")
+    : /Windows/i.test(ua)
+    ? "Windows"
+    : /Mac/i.test(ua)
     ? "macOS"
     : "Web";
 
-  const name = `${browser} on ${os}`;
+  const name = `${os} ${browser}`;
   localStorage.setItem(DEVICE_NAME_KEY, name);
   return name;
 }

@@ -16,6 +16,13 @@ test.describe("DropLink Simple Direct Sharing", () => {
     await bobPage.goto("/");
     await expect(bobPage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
 
+    // 1b. Bob renames his device and Alice sees the updated name on Same Wi-Fi
+    await bobPage.getByRole("button", { name: "Rename" }).click();
+    await bobPage.getByLabel("Device name").fill("Bob Pixel Phone");
+    await bobPage.getByRole("button", { name: "Save" }).click();
+    await expect(bobPage.getByTestId("local-device-name")).toHaveText("Bob Pixel Phone");
+    await expect(alicePage.getByText("Bob Pixel Phone")).toBeVisible({ timeout: 10_000 });
+
     // 2. Same-Wi-Fi discovery shows the peer device automatically
     await expect(alicePage.getByRole("button", { name: /Connect/i })).toBeVisible({
       timeout: 10_000,
@@ -130,6 +137,13 @@ test.describe("DropLink Simple Direct Sharing", () => {
 
     await bobPage.goto("/");
     await expect(bobPage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+
+    // 1b. Bob renames his device and Alice sees the updated name on Same Wi-Fi
+    await bobPage.getByRole("button", { name: "Rename" }).click();
+    await bobPage.getByLabel("Device name").fill("Bob Pixel Phone");
+    await bobPage.getByRole("button", { name: "Save" }).click();
+    await expect(bobPage.getByTestId("local-device-name")).toHaveText("Bob Pixel Phone");
+    await expect(alicePage.getByText("Bob Pixel Phone")).toBeVisible({ timeout: 10_000 });
     await bobPage.locator("input[type='text']").fill(code!);
     await bobPage.getByRole("button", { name: "Join" }).click();
 

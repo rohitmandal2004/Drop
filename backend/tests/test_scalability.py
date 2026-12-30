@@ -171,3 +171,93 @@ def test_concurrent_pairs_isolate_rooms_and_health_reports_metrics(client: TestC
         assert client.get("/health").json()["active_connections"] == 2
 
     assert client.get("/health").json()["active_connections"] == 0
+
+
+def test_ipv6_same_prefix_and_dual_stack_room_hint_and_live_rename(client: TestClient) -> None:
+    t_laptop = make_jwt("laptop-user")
+    t_android = make_jwt("android-user")
+
+    d_laptop = client.post(
+        "/api/v1/devices/register",
+        headers={"Authorization": f"Bearer {t_laptop}"},
+        json={
+            "name": "Windows Chrome",
+            "platform": "windows",
+            "device_fingerprint": "fp-laptop-dual-1234",
+        },
+    ).json()["id"]
+    d_android = client.post(
+        "/api/v1/devices/register",
+        headers={"Authorization": f"Bearer {t_android}"},
+        json={
+            "name": "Android Chrome",
+            "platform": "android",
+            "device_fingerprint": "fp-android-dual-5678",
+        },
+    ).json()["id"]
+
+    # 1. Both on same Wi-Fi IPv6 /64 prefix with DIFFERENT /128 host IDs must see each other
+    with (
+        client.websocket_connect(
+            f"/ws/signaling?token={t_laptop}&device_id={d_laptop}",
+            headers={"X-Forwarded-For": "2401:4900:1c2a:8b10:1111:2222:3333:4444"},
+        ) as ws_l,
+        client.websocket_connect(
+            f"/ws/signaling?token={t_android}&device_id={d_android}",
+            headers={"X-Forwarded-For": "2401:4900:1c2a:8b10:aaaa:bbbb:cccc:dddd"},
+        ) as ws_a,
+    ):
+        assert ws_l.receive_json()["type"] == "nearby_devices"
+        assert ws_a.receive_json()["type"] == "nearby_devices"
+        update_l = ws_l.receive_json()
+        assert any(
+            d["deviceId"] == d_android and d["platform"] == "android"
+            for d in update_l["payload"]["devices"]
+        )
+
+    # 2. Laptop on IPv4 + Android on IPv6 on same Wi-Fi bridge via STUN room_hint + live rename
+    d_laptop_2 = client.post(
+        "/api/v1/devices/register",
+        headers={"Authorization": f"Bearer {t_laptop}"},
+        json={
+            "name": "Windows Chrome 2",
+            "platform": "windows",
+            "device_fingerprint": "fp-laptop-dual-9999",
+        },
+    ).json()["id"]
+    d_android_2 = client.post(
+        "/api/v1/devices/register",
+        headers={"Authorization": f"Bearer {t_android}"},
+        json={
+            "name": "Android Chrome 2",
+            "platform": "android",
+            "device_fingerprint": "fp-android-dual-8888",
+        },
+    ).json()["id"]
+
+    with (
+        client.websocket_connect(
+            f"/ws/signaling?token={t_laptop}&device_id={d_laptop_2}",
+            headers={"X-Forwarded-For": "49.36.12.88"},
+        ) as ws_l,
+        client.websocket_connect(
+            f"/ws/signaling?token={t_android}&device_id={d_android_2}",
+            headers={"X-Forwarded-For": "2401:4900:1c2a:9999:aaaa:bbbb:cccc:dddd"},
+        ) as ws_a,
+    ):
+        assert ws_l.receive_json()["payload"]["devices"] == []
+        assert ws_a.receive_json()["payload"]["devices"] == []
+
+        # Android sends STUN public IPv4 hint matching Laptop's public IPv4
+        ws_a.send_json({"type": "room_hint", "payload": {"publicIpv4": "49.36.12.88"}})
+        seen_by_laptop = ws_l.receive_json()
+        assert any(d["deviceId"] == d_android_2 for d in seen_by_laptop["payload"]["devices"])
+
+        # Android renames itself and Laptop receives updated name immediately
+        ws_a.send_json({"type": "device_rename", "payload": {"name": "Rohit's Pixel"}})
+        renamed_for_laptop = ws_l.receive_json()
+        assert any(
+            d["deviceId"] == d_android_2 and d["name"] == "Rohit's Pixel"
+            for d in renamed_for_laptop["payload"]["devices"]
+        )
+

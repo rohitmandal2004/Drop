@@ -522,50 +522,6 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            {currentDevice && !editingName && (
-              <button
-                type="button"
-                onClick={() => {
-                  setNameDraft(currentDevice.name);
-                  setEditingName(true);
-                }}
-                title="Rename this device"
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#424B42] transition-colors max-w-[180px]"
-              >
-                <span className="truncate">{currentDevice.name}</span>
-                <Pencil className="w-3 h-3 text-[#9AA297] shrink-0" />
-              </button>
-            )}
-
-            {editingName && (
-              <form onSubmit={(e) => void handleSaveRename(e)} className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  maxLength={40}
-                  autoFocus
-                  aria-label="Device name"
-                  className="w-36 rounded-md bg-[#101210] border border-[#B8F36B] px-2 py-1 text-xs focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={renaming || !nameDraft.trim()}
-                  className="px-2 py-1 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs disabled:opacity-50"
-                >
-                  Save
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingName(false)}
-                  aria-label="Cancel rename"
-                  className="p-1 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            )}
-
             <span
               className={`inline-flex items-center gap-1.5 font-mono px-2.5 py-1 rounded-md border text-[11px] ${
                 wsConnected
@@ -605,6 +561,82 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Local Device Identity & Rename Bar (visible on all screen sizes incl. Android) */}
+        {currentDevice && (
+          <section className="bg-[#191D19] border border-[#303730] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-md bg-[#202520] border border-[#303730] flex items-center justify-center shrink-0">
+                {currentDevice.platform === "android" ? (
+                  <Smartphone className="w-4 h-4 text-[#B8F36B]" />
+                ) : (
+                  <Laptop className="w-4 h-4 text-[#B8F36B]" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] text-[#9AA297]">Visible to nearby devices as</p>
+                {!editingName ? (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      data-testid="local-device-name"
+                      className="text-xs sm:text-sm font-semibold text-[#F4F6F0] truncate"
+                    >
+                      {currentDevice.name}
+                    </span>
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#202520] border border-[#303730] text-[#9AA297]">
+                      {currentDevice.platform}
+                    </span>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleSaveRename(e)}
+                    className="flex items-center gap-1.5 mt-1"
+                  >
+                    <input
+                      type="text"
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      maxLength={40}
+                      autoFocus
+                      placeholder="Enter device name"
+                      aria-label="Device name"
+                      className="w-44 sm:w-56 rounded-md bg-[#101210] border border-[#B8F36B] px-2.5 py-1 text-xs text-[#F4F6F0] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={renaming || !nameDraft.trim()}
+                      className="px-2.5 py-1 rounded-md bg-[#B8F36B] text-[#101210] font-semibold text-xs hover:bg-[#C7F684] disabled:opacity-50"
+                    >
+                      {renaming ? "Saving..." : "Save"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingName(false)}
+                      aria-label="Cancel rename"
+                      className="p-1 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+
+            {!editingName && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNameDraft(currentDevice.name);
+                  setEditingName(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[#B8F36B]" />
+                <span>Rename</span>
+              </button>
+            )}
+          </section>
+        )}
+
         {/* Cold-start / connection recovery banner */}
         {!wsConnected && (serverWaking || connectionError) && (
           <div className="px-4 py-3 rounded-xl border border-[#E8C568]/40 bg-[#E8C568]/10 text-xs flex flex-wrap items-center justify-between gap-3">

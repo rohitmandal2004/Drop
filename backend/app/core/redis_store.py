@@ -43,6 +43,7 @@ class RedisStore:
         self._mem_ratelimit: dict[str, list[float]] = {}
         self._mem_channels: dict[str, set[asyncio.Queue[str]]] = {}
         self._mem_rooms: dict[str, dict[str, dict[str, Any]]] = {}
+        self._mem_device_rooms: dict[str, set[str]] = {}
         self._lock = asyncio.Lock()
         self._broker_task: asyncio.Task[None] | None = None
         self._broker_pubsub: Any = None
@@ -323,8 +324,13 @@ class RedisStore:
 
         if self._redis is not None:
             key = f"room:members:{room}"
-            await self._redis.hset(key, device_id, json.dumps(stamped))
-            await self._redis.expire(key, 3600)
+            dkey = f"room:device_rooms:{device_id}"
+            pipe = self._redis.pipeline()
+            pipe.hset(key, device_id, json.dumps(stamped))
+            pipe.expire(key, 3600)
+            pipe.sadd(dkey, room)
+            pipe.expire(dkey, 3600)
+            await pipe.execute()
             raw_map = await self._redis.hgetall(key)
             parsed = [json.loads(v) for v in raw_map.values()]
             cleaned, stale_ids = self._filter_and_cap_room_members(parsed, now_epoch)
@@ -335,6 +341,7 @@ class RedisStore:
         async with self._lock:
             members = self._mem_rooms.setdefault(room, {})
             members[device_id] = stamped
+            self._mem_device_rooms.setdefault(device_id, set()).add(room)
             cleaned, stale_ids = self._filter_and_cap_room_members(
                 list(members.values()), now_epoch
             )
@@ -354,12 +361,66 @@ class RedisStore:
         async with self._lock:
             members = self._mem_rooms.setdefault(room, {})
             members[device_id] = stamped
+            self._mem_device_rooms.setdefault(device_id, set()).add(room)
+
+    async def update_room_member(
+        self, room: str, device_info: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        return await self.join_network_room(room, device_info)
+
+    async def get_device_nearby_members(
+        self, device_id: str, fallback_members: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        now_epoch = time.time()
+        if self._redis is not None:
+            rooms = list(await self._redis.smembers(f"room:device_rooms:{device_id}"))
+            if len(rooms) <= 1:
+                return [m for m in fallback_members if str(m["deviceId"]) != device_id]
+            pipe = self._redis.pipeline()
+            for r in rooms:
+                pipe.hgetall(f"room:members:{r}")
+            maps = await pipe.execute()
+            merged: dict[str, dict[str, Any]] = {}
+            for raw_map in maps:
+                for raw in (raw_map or {}).values():
+                    entry = json.loads(raw)
+                    did = str(entry.get("deviceId"))
+                    if did == device_id:
+                        continue
+                    prev = merged.get(did)
+                    if prev is None or float(entry.get("updatedAt") or 0.0) > float(
+                        prev.get("updatedAt") or 0.0
+                    ):
+                        merged[did] = entry
+            cleaned, _ = self._filter_and_cap_room_members(list(merged.values()), now_epoch)
+            return cleaned
+
+        async with self._lock:
+            rooms = self._mem_device_rooms.get(device_id)
+            if not rooms or len(rooms) <= 1:
+                return [m for m in fallback_members if str(m["deviceId"]) != device_id]
+            merged = {}
+            for r in rooms:
+                for did, entry in (self._mem_rooms.get(r) or {}).items():
+                    if did == device_id:
+                        continue
+                    prev = merged.get(did)
+                    if prev is None or float(entry.get("updatedAt") or 0.0) > float(
+                        prev.get("updatedAt") or 0.0
+                    ):
+                        merged[did] = entry
+            cleaned, _ = self._filter_and_cap_room_members(list(merged.values()), now_epoch)
+            return cleaned
 
     async def leave_network_room(self, room: str, device_id: str) -> list[dict[str, Any]]:
         now_epoch = time.time()
         if self._redis is not None:
             key = f"room:members:{room}"
-            await self._redis.hdel(key, device_id)
+            dkey = f"room:device_rooms:{device_id}"
+            pipe = self._redis.pipeline()
+            pipe.hdel(key, device_id)
+            pipe.srem(dkey, room)
+            await pipe.execute()
             raw_map = await self._redis.hgetall(key)
             parsed = [json.loads(v) for v in raw_map.values()]
             cleaned, stale_ids = self._filter_and_cap_room_members(parsed, now_epoch)
@@ -368,6 +429,11 @@ class RedisStore:
             return cleaned
 
         async with self._lock:
+            dev_rooms = self._mem_device_rooms.get(device_id)
+            if dev_rooms:
+                dev_rooms.discard(room)
+                if not dev_rooms:
+                    self._mem_device_rooms.pop(device_id, None)
             members = self._mem_rooms.get(room)
             if not members:
                 return []

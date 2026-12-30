@@ -164,6 +164,8 @@ export type SignalingMessageType =
   | "transfer_control"
   | "heartbeat"
   | "heartbeat_ack"
+  | "device_rename"
+  | "room_hint"
   | "error";
 
 export interface NearbyDevice {

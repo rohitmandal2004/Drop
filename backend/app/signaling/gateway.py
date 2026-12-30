@@ -4,8 +4,10 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import socket
 import time
 import uuid
+from functools import lru_cache
 from typing import Any
 
 import structlog
@@ -35,49 +37,99 @@ ALLOWED_RELAY_TYPES = {
 }
 
 
-def _compute_network_room(websocket: WebSocket) -> str:
+@lru_cache(maxsize=1)
+def _get_host_lan_room() -> str | None:
+    """Best-effort local /24 LAN room so localhost dev pairs with LAN Wi-Fi phones."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            local_ip = s.getsockname()[0]
+        ip = ipaddress.ip_address(local_ip)
+        if isinstance(ip, ipaddress.IPv4Address) and ip.is_private and not ip.is_loopback:
+            octets = local_ip.split(".")
+            return f"lan:{'.'.join(octets[:3])}"
+    except Exception:
+        pass
+    return None
+
+
+def _compute_network_rooms(websocket: WebSocket) -> list[str]:
     raw_host = extract_ws_client_ip(websocket)
     if raw_host == "unknown":
-        return "local"
+        return ["local"]
     try:
         ip = ipaddress.ip_address(raw_host)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+            raw_host = str(ip)
+
         if ip.is_loopback:
-            return "local"
+            rooms = ["local"]
+            host_lan = _get_host_lan_room()
+            if host_lan:
+                rooms.append(host_lan)
+            return rooms
         if isinstance(ip, ipaddress.IPv4Address) and ip.is_private:
             octets = raw_host.split(".")
-            return f"lan:{'.'.join(octets[:3])}"
-        return f"net:{raw_host}"
+            return [f"lan:{'.'.join(octets[:3])}"]
+        if isinstance(ip, ipaddress.IPv6Address):
+            prefix = ipaddress.IPv6Network(f"{ip}/64", strict=False).network_address.compressed
+            return [f"net6:{prefix}"]
+        return [f"net:{raw_host}"]
     except ValueError:
-        return "local"
+        return ["local"]
+
+
+def _compute_network_room(websocket: WebSocket) -> str:
+    return _compute_network_rooms(websocket)[0]
+
+
+def _validate_public_ipv4_hint(raw_ip: str) -> str | None:
+    try:
+        ip = ipaddress.ip_address(raw_ip.strip())
+        if (
+            isinstance(ip, ipaddress.IPv4Address)
+            and not ip.is_private
+            and not ip.is_loopback
+            and not ip.is_link_local
+            and not ip.is_multicast
+            and not ip.is_reserved
+        ):
+            return f"net:{ip}"
+    except ValueError:
+        return None
+    return None
 
 
 async def _broadcast_nearby(redis_store: Any, members: list[dict[str, Any]]) -> None:
     if not members:
         return
     now_iso = utc_iso()
-    tasks = []
-    for recipient in members:
+
+    async def send_to_recipient(recipient: dict[str, Any]) -> None:
         rid = str(recipient["deviceId"])
-        others = [m for m in members if str(m["deviceId"]) != rid]
-        tasks.append(
-            redis_store.publish_device_signal(
-                rid,
-                {
-                    "type": "nearby_devices",
-                    "messageId": str(uuid.uuid4()),
-                    "timestamp": now_iso,
-                    "payload": {"devices": others},
-                },
-            )
+        others = await redis_store.get_device_nearby_members(rid, members)
+        await redis_store.publish_device_signal(
+            rid,
+            {
+                "type": "nearby_devices",
+                "messageId": str(uuid.uuid4()),
+                "timestamp": now_iso,
+                "payload": {"devices": others},
+            },
         )
-    await asyncio.gather(*tasks, return_exceptions=True)
+
+    await asyncio.gather(
+        *(send_to_recipient(recipient) for recipient in members),
+        return_exceptions=True,
+    )
 
 
 async def _relay_to_peer(
     websocket: WebSocket,
     device_id: str,
     user_id: str,
-    room: str,
+    rooms: list[str],
     room_member_info: dict[str, Any],
     msg: dict[str, Any],
 ) -> None:
@@ -88,7 +140,7 @@ async def _relay_to_peer(
     if msg_type == "heartbeat":
         await asyncio.gather(
             redis_store.set_device_online(device_id, user_id, INSTANCE_ID, ttl_seconds=90),
-            redis_store.touch_network_room(room, room_member_info),
+            *(redis_store.touch_network_room(r, room_member_info) for r in rooms),
         )
         await asyncio.wait_for(
             websocket.send_json(
@@ -101,6 +153,47 @@ async def _relay_to_peer(
             ),
             timeout=WS_SEND_TIMEOUT_SEC,
         )
+        return
+
+    if msg_type == "room_hint":
+        payload = msg.get("payload") or {}
+        hint_raw = str(payload.get("publicIpv4") or "")
+        hint_room = _validate_public_ipv4_hint(hint_raw)
+        if hint_room and hint_room not in rooms:
+            rooms.append(hint_room)
+            members = await redis_store.join_network_room(hint_room, room_member_info)
+            await _broadcast_nearby(redis_store, members)
+        return
+
+    if msg_type == "device_rename":
+        payload = msg.get("payload") or {}
+        new_name = str(payload.get("name") or "").strip()[:100]
+        if new_name:
+            room_member_info["name"] = new_name
+            dev = await repo.get_device(device_id)
+            if dev:
+                await repo.register_device(
+                    user_id,
+                    {
+                        "device_name": new_name,
+                        "platform": dev["platform"],
+                        "device_fingerprint": dev["device_fingerprint"],
+                        "app_version": dev.get("app_version"),
+                        "public_key_jwk": dev.get("public_key_jwk"),
+                    },
+                )
+            room_lists = await asyncio.gather(
+                *(redis_store.join_network_room(r, room_member_info) for r in rooms)
+            )
+            seen_Broadcast: set[str] = set()
+            merged_recipients: list[dict[str, Any]] = []
+            for members in room_lists:
+                for m in members:
+                    mid = str(m["deviceId"])
+                    if mid not in seen_Broadcast:
+                        seen_Broadcast.add(mid)
+                        merged_recipients.append(m)
+            await _broadcast_nearby(redis_store, merged_recipients)
         return
 
     if msg_type not in ALLOWED_RELAY_TYPES:
@@ -224,19 +317,23 @@ async def signaling_endpoint(
         return
 
     await websocket.accept()
+    conn_id = str(uuid.uuid4())
+    active_conns: dict[str, str] = getattr(websocket.app.state, "active_device_conns", None) or {}
+    websocket.app.state.active_device_conns = active_conns
+    active_conns[device_id] = conn_id
     websocket.app.state.active_ws_connections = (
         getattr(websocket.app.state, "active_ws_connections", 0) + 1
     )
 
     await redis_store.set_device_online(device_id, user.user_id, INSTANCE_ID, ttl_seconds=90)
-    room = _compute_network_room(websocket)
+    rooms = _compute_network_rooms(websocket)
     room_member_info = {
         "deviceId": device_id,
         "name": device["device_name"],
         "platform": device["platform"],
         "online": True,
     }
-    logger.info("ws.connected", user_id=user.user_id, device_id=device_id, room=room)
+    logger.info("ws.connected", user_id=user.user_id, device_id=device_id, rooms=rooms)
 
     async def forward_outbound() -> None:
         try:
@@ -251,8 +348,19 @@ async def signaling_endpoint(
     outbound_task = asyncio.create_task(forward_outbound())
     # Give subscription task a tick to attach before room broadcast
     await asyncio.sleep(0.02)
-    members = await redis_store.join_network_room(room, room_member_info)
-    await _broadcast_nearby(redis_store, members)
+
+    room_lists = await asyncio.gather(
+        *(redis_store.join_network_room(r, room_member_info) for r in rooms)
+    )
+    seen: set[str] = set()
+    initial_members: list[dict[str, Any]] = []
+    for members in room_lists:
+        for m in members:
+            mid = str(m["deviceId"])
+            if mid not in seen:
+                seen.add(mid)
+                initial_members.append(m)
+    await _broadcast_nearby(redis_store, initial_members)
 
     msg_timestamps: list[float] = []
 
@@ -307,7 +415,7 @@ async def signaling_endpoint(
                     websocket,
                     device_id,
                     user.user_id,
-                    room,
+                    rooms,
                     room_member_info,
                     incoming,
                 )
@@ -320,6 +428,11 @@ async def signaling_endpoint(
         outbound_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await outbound_task
-        remaining = await redis_store.leave_network_room(room, device_id)
-        await _broadcast_nearby(redis_store, remaining)
-        await redis_store.set_device_offline(device_id)
+        if active_conns.get(device_id) == conn_id:
+            active_conns.pop(device_id, None)
+            remaining_lists = await asyncio.gather(
+                *(redis_store.leave_network_room(r, device_id) for r in rooms)
+            )
+            for remaining in remaining_lists:
+                await _broadcast_nearby(redis_store, remaining)
+            await redis_store.set_device_offline(device_id)

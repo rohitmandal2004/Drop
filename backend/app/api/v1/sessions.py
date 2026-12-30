@@ -272,6 +272,7 @@ async def approve_session(
     assert updated is not None
 
     if updated.get("peer_device_id"):
+        creator_dev = await repo.get_device(updated["creator_device_id"])
         await redis_store.publish_device_signal(
             updated["peer_device_id"],
             {
@@ -280,7 +281,17 @@ async def approve_session(
                 "fromDeviceId": updated["creator_device_id"],
                 "targetDeviceId": updated["peer_device_id"],
                 "timestamp": utc_iso(),
-                "payload": {"approved": body.approved},
+                "payload": {
+                    "approved": body.approved,
+                    **(
+                        {
+                            "peerDeviceName": creator_dev["device_name"],
+                            "peerPlatform": creator_dev["platform"],
+                        }
+                        if creator_dev
+                        else {}
+                    ),
+                },
             },
         )
 
