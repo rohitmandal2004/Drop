@@ -1,5 +1,10 @@
 import { ApiError, DropLinkApiClient } from "@droplink/api-client";
-import type { IceServerConfig, NearbyDevice, TransportMode } from "@droplink/shared-types";
+import type {
+  IceServerConfig,
+  NearbyDevice,
+  PairingSession,
+  TransportMode,
+} from "@droplink/shared-types";
 import {
   CHUNK_SUBHEADER_BYTES,
   ConnectionManager,
@@ -13,7 +18,7 @@ import {
   type ChunkSource,
   type DataChannelLike,
 } from "@droplink/transfer-protocol";
-import { useAppStore } from "../stores/appStore";
+import { useAppStore, type ConnectedPeerEntry } from "../stores/appStore";
 import {
   detectDevicePlatform,
   getDefaultDeviceName,
@@ -39,6 +44,30 @@ interface SidebandBeamAckPayload {
 interface SidebandRenamePayload {
   kind: "peer_rename";
   name: string;
+}
+
+interface SidebandDisconnectPayload {
+  kind: "peer_disconnect";
+}
+
+type SidebandPayload =
+  | SidebandBeamPayload
+  | SidebandBeamAckPayload
+  | SidebandRenamePayload
+  | SidebandDisconnectPayload;
+
+interface PeerConnectionSlot {
+  sessionId: string;
+  remoteDeviceId: string;
+  connection: ConnectionManager | null;
+  dataChannel: RTCDataChannel | null;
+  senderChannel: DataChannelLike | null;
+  relayChannel: RelayDataChannel | null;
+  relaySenderChannel: DataChannelLike | null;
+  rtcOpenPromise: Promise<void> | null;
+  transferManager: TransferManager;
+  relayTransferManager: TransferManager;
+  intentionalDisconnect: boolean;
 }
 
 function looksLikeUrl(text: string): boolean {
@@ -142,7 +171,6 @@ function createDataChannelMux(
         }
 
         const msgTypeCode = bytes[3];
-        // Fast-path for bulk data chunks & standard receiver/sender frames
         if (
           msgTypeCode === MESSAGE_TYPE_CODES.chunk ||
           msgTypeCode === MESSAGE_TYPE_CODES.transfer_init ||
@@ -189,17 +217,11 @@ function createDataChannelMux(
 
 class DropLinkRuntime {
   private signaling: SignalingClient | null = null;
-  private connection: ConnectionManager | null = null;
-  private dataChannel: RTCDataChannel | null = null;
-  private senderChannel: DataChannelLike | null = null;
-  private relayChannel: RelayDataChannel | null = null;
-  private relaySenderChannel: DataChannelLike | null = null;
-  private rtcOpenPromise: Promise<void> | null = null;
+  private slots = new Map<string, PeerConnectionSlot>();
+  private transferOwners = new Map<string, TransferManager>();
   private activeSenderTransferIds = new Set<string>();
   private seenBeamIds = new Set<string>();
-  private transferManager: TransferManager | null = null;
-  private relayTransferManager: TransferManager | null = null;
-  private intentionalDisconnect = false;
+  private fallbackManager: TransferManager | null = null;
   private iceServers: IceServerConfig[] = [
     {
       urls: [
@@ -212,40 +234,134 @@ class DropLinkRuntime {
   private preferredSaveHandle: FileSystemDirectoryHandle | null = null;
   private bootstrapInFlight: Promise<void> | null = null;
 
+  /**
+   * Backward-compatible accessor returning the selected peer's TransferManager (or a fallback).
+   */
   get manager(): TransferManager {
-    const { chunkSize, maxInFlight } = useAppStore.getState();
-    const sctpCap =
-      (this.connection?.maxSctpMessageSize ?? 262144) -
-      FRAME_HEADER_BYTES -
-      CHUNK_SUBHEADER_BYTES;
-    const effectiveChunkSize = Math.max(MIN_CHUNK_SIZE, Math.min(chunkSize, sctpCap));
-    if (
-      !this.transferManager ||
-      this.transferManager.chunkSize !== effectiveChunkSize ||
-      this.transferManager.maxInFlight !== maxInFlight
-    ) {
-      this.transferManager = new TransferManager({
-        chunkSize: effectiveChunkSize,
-        maxInFlight,
-      });
-      this.transferManager.subscribe((snapshot) => {
-        useAppStore.getState().upsertTransferSnapshot(snapshot);
-      });
+    const selectedId = useAppStore.getState().selectedPeerSessionId;
+    if (selectedId) {
+      const slot = this.slots.get(selectedId);
+      if (slot) return slot.transferManager;
     }
-    return this.transferManager;
+    const first = this.slots.values().next().value;
+    if (first) return first.transferManager;
+    if (!this.fallbackManager) {
+      this.fallbackManager = this.createTransferManager(false);
+    }
+    return this.fallbackManager;
   }
 
-  private get relayManager(): TransferManager {
-    if (!this.relayTransferManager) {
-      this.relayTransferManager = new TransferManager({
-        chunkSize: 64 * 1024,
-        maxInFlight: 4,
-      });
-      this.relayTransferManager.subscribe((snapshot) => {
-        useAppStore.getState().upsertTransferSnapshot(snapshot);
-      });
+  pauseTransfer(transferId: string): void {
+    const owner = this.transferOwners.get(transferId) ?? this.manager;
+    owner.pauseTransfer(transferId);
+  }
+
+  resumeTransfer(transferId: string): void {
+    const owner = this.transferOwners.get(transferId) ?? this.manager;
+    owner.resumeTransfer(transferId);
+  }
+
+  cancelTransfer(transferId: string): void {
+    const owner = this.transferOwners.get(transferId) ?? this.manager;
+    owner.cancelTransfer(transferId);
+  }
+
+  private createTransferManager(isRelay: boolean, maxSctp?: number): TransferManager {
+    const { chunkSize, maxInFlight } = useAppStore.getState();
+    const mgr = isRelay
+      ? new TransferManager({ chunkSize: 64 * 1024, maxInFlight: 4 })
+      : new TransferManager({
+          chunkSize: Math.max(
+            MIN_CHUNK_SIZE,
+            Math.min(chunkSize, (maxSctp ?? 262144) - FRAME_HEADER_BYTES - CHUNK_SUBHEADER_BYTES)
+          ),
+          maxInFlight,
+        });
+    mgr.subscribe((snapshot) => {
+      this.transferOwners.set(snapshot.transferId, mgr);
+      useAppStore.getState().upsertTransferSnapshot(snapshot);
+    });
+    return mgr;
+  }
+
+  private getOrCreateSlot(sessionId: string, remoteDeviceId: string): PeerConnectionSlot {
+    const existing = this.slots.get(sessionId);
+    if (existing) {
+      return existing;
     }
-    return this.relayTransferManager;
+
+    // If we already had an older session with the exact same remoteDeviceId, retire that older slot
+    for (const [oldSessionId, oldSlot] of Array.from(this.slots.entries())) {
+      if (oldSlot.remoteDeviceId === remoteDeviceId && oldSessionId !== sessionId) {
+        this.closeSlot(oldSessionId, false);
+      }
+    }
+
+    const slot: PeerConnectionSlot = {
+      sessionId,
+      remoteDeviceId,
+      connection: null,
+      dataChannel: null,
+      senderChannel: null,
+      relayChannel: null,
+      relaySenderChannel: null,
+      rtcOpenPromise: null,
+      transferManager: this.createTransferManager(false),
+      relayTransferManager: this.createTransferManager(true),
+      intentionalDisconnect: false,
+    };
+    this.slots.set(sessionId, slot);
+    return slot;
+  }
+
+  private closeSlot(sessionId: string, notifyPeer: boolean): void {
+    const slot = this.slots.get(sessionId);
+    if (!slot) return;
+    slot.intentionalDisconnect = true;
+
+    if (notifyPeer) {
+      const bye: SidebandDisconnectPayload = { kind: "peer_disconnect" };
+      this.sendSidebandOnSlot(slot, JSON.stringify(bye));
+    }
+
+    slot.connection?.close();
+    slot.connection = null;
+    slot.dataChannel = null;
+    slot.senderChannel = null;
+    slot.relayChannel?.close();
+    slot.relayChannel = null;
+    slot.relaySenderChannel = null;
+    slot.rtcOpenPromise = null;
+    this.slots.delete(sessionId);
+  }
+
+  private sendSidebandOnSlot(slot: PeerConnectionSlot, serialized: string): boolean {
+    let sent = false;
+    if (slot.dataChannel && slot.dataChannel.readyState === "open") {
+      try {
+        slot.dataChannel.send(serialized);
+        sent = true;
+      } catch {
+        // fall through to signaling relay
+      }
+    }
+    if (slot.relayChannel && slot.relayChannel.readyState === "open") {
+      try {
+        slot.relayChannel.sendText(serialized);
+        sent = true;
+      } catch {
+        // ignore if primary RTC delivered
+      }
+    } else if (this.signaling?.isConnected) {
+      this.signaling.send({
+        type: "transfer_control",
+        sessionId: slot.sessionId,
+        targetDeviceId: slot.remoteDeviceId,
+        payload: { relayKind: "text", text: serialized },
+      });
+      sent = true;
+    }
+    return sent;
   }
 
   async setPreferredSaveDirectory(): Promise<string | null> {
@@ -282,7 +398,6 @@ class DropLinkRuntime {
     try {
       await this.bootstrapDeviceAndSignaling();
     } catch (err) {
-      // If cached guest JWT in sessionStorage became invalid (e.g. backend secret rotated), refresh once
       if (err instanceof ApiError && err.status === 401) {
         const guest = await apiClient.createGuestSession();
         useAppStore.getState().setAuth({
@@ -326,9 +441,14 @@ class DropLinkRuntime {
     this.iceServers = iceServers;
 
     if (this.signaling) {
-      this.relayChannel?.close();
-      this.relayChannel = null;
-      this.relaySenderChannel = null;
+      for (const sessionId of Array.from(this.slots.keys())) {
+        const slot = this.slots.get(sessionId);
+        if (slot) {
+          slot.relayChannel?.close();
+          slot.relayChannel = null;
+          slot.relaySenderChannel = null;
+        }
+      }
       this.signaling.disconnect();
     }
 
@@ -378,6 +498,10 @@ class DropLinkRuntime {
           return true;
         });
         useAppStore.getState().setNearbyDevices(filtered);
+        // Sync updated peer names for already connected peers too
+        for (const dev of filtered) {
+          useAppStore.getState().updatePeerName(dev.deviceId, dev.name);
+        }
       }
     });
 
@@ -399,65 +523,75 @@ class DropLinkRuntime {
 
     sig.on("pairing_approved", (env) => {
       const store = useAppStore.getState();
-      const active = store.activeSession;
       if (!env.sessionId) return;
 
       const payload = env.payload as {
         peerDeviceName?: string;
         peerPlatform?: string;
       };
-      const wasPendingApproval =
-        active?.id === env.sessionId && active.status === "pending_approval";
-
-      if (active?.id === env.sessionId && active.status === "paired") {
+      const existingPeer = store.connectedPeers.find((p) => p.sessionId === env.sessionId);
+      if (existingPeer && this.slots.has(env.sessionId)) {
         return;
       }
 
+      const active = store.activeSession;
+      const wasPendingApproval =
+        active?.id === env.sessionId && active.status === "pending_approval";
+
       const peerId = env.fromDeviceId ?? active?.peerDeviceId ?? null;
-      const nearby = peerId
-        ? store.nearbyDevices.find((d) => d.deviceId === peerId)
-        : undefined;
-      const peerName =
-        payload.peerDeviceName ?? nearby?.name ?? store.pairedPeer?.name ?? "Connected Device";
+      if (!peerId) return;
 
-      if (active && active.id === env.sessionId) {
-        store.setActiveSession({
-          ...active,
-          peerDeviceId: peerId,
-          status: "paired",
-        });
-      } else {
-        store.setActiveSession({
-          id: env.sessionId,
-          creatorUserId: store.currentDevice?.userId ?? "",
-          creatorDeviceId: store.currentDevice?.id ?? "",
-          peerDeviceId: peerId,
-          status: "paired",
-          pairingMethod: "direct_invite",
-          expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          createdAt: new Date().toISOString(),
-        });
+      const nearby = store.nearbyDevices.find((d) => d.deviceId === peerId);
+      const peerName = payload.peerDeviceName ?? nearby?.name ?? "Connected Device";
+      const peerPlatform = payload.peerPlatform ?? nearby?.platform ?? "web";
+
+      const pairedSession: PairingSession =
+        active && active.id === env.sessionId
+          ? {
+              ...active,
+              peerDeviceId: peerId,
+              status: "paired",
+            }
+          : {
+              id: env.sessionId,
+              creatorUserId: store.currentDevice?.userId ?? "",
+              creatorDeviceId: store.currentDevice?.id ?? "",
+              peerDeviceId: peerId,
+              status: "paired",
+              pairingMethod: "direct_invite",
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+              createdAt: new Date().toISOString(),
+            };
+
+      // If this consumed our open QR invite, clear qrInviteSession so a fresh one can be generated for additional devices
+      if (store.qrInviteSession?.id === env.sessionId) {
+        store.setQrInviteSession(null);
       }
 
-      if (peerId) {
-        store.setPairedPeer({
-          deviceId: peerId,
-          name: peerName,
-          platform:
-            payload.peerPlatform ?? nearby?.platform ?? store.pairedPeer?.platform ?? "web",
-        });
-      }
+      const shouldAutoSelect = store.connectedPeers.length === 0;
+      store.upsertConnectedPeer(
+        {
+          sessionId: env.sessionId,
+          session: pairedSession,
+          peer: { deviceId: peerId, name: peerName, platform: peerPlatform },
+          transport: null,
+          isRelayFallback: false,
+          connectedAt: new Date().toISOString(),
+        },
+        shouldAutoSelect
+      );
 
       store.setStatusBanner({
         kind: "success",
         message: `Connected to ${peerName}. Establishing peer-to-peer connection...`,
       });
 
-      if (peerId) {
-        this.ensureRelayChannel(env.sessionId, peerId);
-        if (wasPendingApproval) {
-          void this.openPeerConnection(env.sessionId, peerId, true).catch(() => {});
-        } else if (!this.connection || this.connection.sessionId !== env.sessionId) {
+      this.ensureRelayChannel(env.sessionId, peerId);
+      if (wasPendingApproval) {
+        void this.openPeerConnection(env.sessionId, peerId, true).catch(() => {});
+      } else {
+        const slot = this.slots.get(env.sessionId);
+        if (!slot?.connection) {
           this.prepareReceiverConnection(env.sessionId, peerId);
         }
       }
@@ -465,11 +599,8 @@ class DropLinkRuntime {
 
     sig.on("pairing_rejected", (env) => {
       const store = useAppStore.getState();
-      const active = store.activeSession;
-      if (active && env.sessionId === active.id) {
-        store.setActiveSession(null);
-        store.setPairedPeer(null);
-        store.setConnectionTransport(null);
+      if (env.sessionId && store.activeSession?.id === env.sessionId) {
+        store.removeConnectedPeer(env.sessionId);
         store.setStatusBanner({
           kind: "error",
           message: "Pairing request was declined by the remote device.",
@@ -478,28 +609,31 @@ class DropLinkRuntime {
     });
 
     sig.on("sdp_offer", (env) => {
-      if ((!this.connection || this.connection.sessionId !== env.sessionId) && env.sessionId && env.fromDeviceId) {
+      if (!env.sessionId || !env.fromDeviceId) return;
+      const slot = this.slots.get(env.sessionId);
+      if (!slot?.connection) {
         this.prepareReceiverConnection(env.sessionId, env.fromDeviceId);
-        void this.connection
+        const created = this.slots.get(env.sessionId);
+        void created?.connection
           ?.acceptOffer(env.payload as { sdp: string; type: RTCSdpType })
           .catch(() => {});
       }
     });
 
-    // Global fallback for paired instant messages & acks over signaling WebSocket,
-    // ensuring delivery even if WebRTC DataChannel is stalled or relayChannel was not yet attached.
+    // Global fallback for paired instant messages, acks, renames & disconnects over signaling WebSocket
     sig.on("transfer_control", (env) => {
       const payload = env.payload as { relayKind?: string; text?: string } | undefined;
       if (payload?.relayKind !== "text" || typeof payload.text !== "string") return;
+      if (!env.sessionId || !env.fromDeviceId) return;
       const store = useAppStore.getState();
-      const active = store.activeSession;
-      if (!active || active.status !== "paired" || active.id !== env.sessionId) return;
-      this.handleSidebandText(
-        payload.text,
-        env.sessionId && env.fromDeviceId
-          ? { sessionId: env.sessionId, remoteDeviceId: env.fromDeviceId }
-          : undefined
-      );
+      const isKnownSession =
+        store.connectedPeers.some((p) => p.sessionId === env.sessionId) ||
+        (store.activeSession?.status === "paired" && store.activeSession.id === env.sessionId);
+      if (!isKnownSession) return;
+      this.handleSidebandText(payload.text, {
+        sessionId: env.sessionId,
+        remoteDeviceId: env.fromDeviceId,
+      });
     });
 
     await sig.connect();
@@ -508,6 +642,11 @@ class DropLinkRuntime {
     useAppStore.getState().setServerWaking(false);
     useAppStore.getState().setConnectionError(null);
     sendIpv4Hint(sig);
+
+    // Re-attach relay channels for any existing connected peers after signaling re-bootstrap
+    for (const entry of useAppStore.getState().connectedPeers) {
+      this.ensureRelayChannel(entry.sessionId, entry.peer.deviceId);
+    }
   }
 
   async renameDevice(nextName: string): Promise<void> {
@@ -531,19 +670,8 @@ class DropLinkRuntime {
       });
       const peerRename: SidebandRenamePayload = { kind: "peer_rename", name: trimmed };
       const serializedRename = JSON.stringify(peerRename);
-      if (this.dataChannel?.readyState === "open") {
-        try {
-          this.dataChannel.send(serializedRename);
-        } catch {
-          // ignore stale RTC channel error
-        }
-      }
-      if (this.relayChannel?.readyState === "open") {
-        try {
-          this.relayChannel.sendText(serializedRename);
-        } catch {
-          // ignore relay error
-        }
+      for (const slot of this.slots.values()) {
+        this.sendSidebandOnSlot(slot, serializedRename);
       }
       state.setStatusBanner({
         kind: "success",
@@ -571,12 +699,21 @@ class DropLinkRuntime {
     const updated = await apiClient.approveSession(sessionId, approved);
     useAppStore.getState().setPendingPairingPrompt(null);
     if (approved) {
-      useAppStore.getState().setActiveSession(updated);
-      useAppStore.getState().setPairedPeer({
-        deviceId: peerDeviceId,
-        name: prompt?.peerDeviceName ?? "Remote Device",
-        platform: prompt?.peerPlatform ?? "web",
-      });
+      useAppStore.getState().upsertConnectedPeer(
+        {
+          sessionId,
+          session: updated,
+          peer: {
+            deviceId: peerDeviceId,
+            name: prompt?.peerDeviceName ?? "Remote Device",
+            platform: prompt?.peerPlatform ?? "web",
+          },
+          transport: null,
+          isRelayFallback: false,
+          connectedAt: new Date().toISOString(),
+        },
+        true
+      );
       this.prepareReceiverConnection(sessionId, peerDeviceId);
     }
   }
@@ -585,19 +722,38 @@ class DropLinkRuntime {
     const store = useAppStore.getState();
     const localDevice = store.currentDevice;
     if (!localDevice) return;
+
+    // If already connected to this peer, simply focus them
+    const already = store.connectedPeers.find((p) => p.peer.deviceId === targetDeviceId);
+    if (already) {
+      store.selectConnectedPeer(already.sessionId);
+      store.setStatusBanner({
+        kind: "info",
+        message: `Already connected to ${already.peer.name}.`,
+      });
+      return;
+    }
+
     const target = store.nearbyDevices.find((d) => d.deviceId === targetDeviceId);
     const session = await apiClient.inviteDevice({
       deviceId: localDevice.id,
       targetDeviceId,
     });
     const peerName = session.peerDeviceName ?? target?.name ?? "Nearby Device";
-    store.setActiveSession(session);
-    store.setPairedPeer({
-      deviceId: targetDeviceId,
-      name: peerName,
-      platform: session.peerPlatform ?? target?.platform ?? "web",
-    });
+    const peerPlatform = session.peerPlatform ?? target?.platform ?? "web";
+
     if (session.status === "paired") {
+      store.upsertConnectedPeer(
+        {
+          sessionId: session.id,
+          session,
+          peer: { deviceId: targetDeviceId, name: peerName, platform: peerPlatform },
+          transport: null,
+          isRelayFallback: false,
+          connectedAt: new Date().toISOString(),
+        },
+        true
+      );
       this.ensureRelayChannel(session.id, targetDeviceId);
       store.setStatusBanner({
         kind: "info",
@@ -605,6 +761,8 @@ class DropLinkRuntime {
       });
       void this.openPeerConnection(session.id, targetDeviceId, true).catch(() => {});
     } else {
+      store.setActiveSession(session);
+      store.setPairedPeer({ deviceId: targetDeviceId, name: peerName, platform: peerPlatform });
       this.prepareReceiverConnection(session.id, targetDeviceId);
       store.setStatusBanner({
         kind: "info",
@@ -636,16 +794,24 @@ class DropLinkRuntime {
       ...(qrToken ? { qrToken } : {}),
       ...(pairingCode ? { pairingCode } : {}),
     });
-    store.setActiveSession(joined);
+
     if (joined.creatorDeviceId) {
       const nearby = store.nearbyDevices.find((d) => d.deviceId === joined.creatorDeviceId);
       const peerName = joined.peerDeviceName ?? nearby?.name ?? "Paired Device";
-      store.setPairedPeer({
-        deviceId: joined.creatorDeviceId,
-        name: peerName,
-        platform: joined.peerPlatform ?? nearby?.platform ?? "web",
-      });
+      const peerPlatform = joined.peerPlatform ?? nearby?.platform ?? "web";
+
       if (joined.status === "paired") {
+        store.upsertConnectedPeer(
+          {
+            sessionId: joined.id,
+            session: joined,
+            peer: { deviceId: joined.creatorDeviceId, name: peerName, platform: peerPlatform },
+            transport: null,
+            isRelayFallback: false,
+            connectedAt: new Date().toISOString(),
+          },
+          true
+        );
         this.ensureRelayChannel(joined.id, joined.creatorDeviceId);
         store.setStatusBanner({
           kind: "info",
@@ -654,6 +820,12 @@ class DropLinkRuntime {
         void this.openPeerConnection(joined.id, joined.creatorDeviceId, true).catch(() => {});
         return;
       }
+      store.setActiveSession(joined);
+      store.setPairedPeer({
+        deviceId: joined.creatorDeviceId,
+        name: peerName,
+        platform: peerPlatform,
+      });
       this.prepareReceiverConnection(joined.id, joined.creatorDeviceId);
     }
     store.setStatusBanner({
@@ -662,59 +834,80 @@ class DropLinkRuntime {
     });
   }
 
-  disconnectSession(): void {
-    this.intentionalDisconnect = true;
-    this.connection?.close();
-    this.connection = null;
-    this.dataChannel = null;
-    this.senderChannel = null;
-    this.relayChannel?.close();
-    this.relayChannel = null;
-    this.relaySenderChannel = null;
-    this.rtcOpenPromise = null;
+  disconnectSession(sessionId?: string): void {
+    const store = useAppStore.getState();
+    const targetSessionId =
+      sessionId ?? store.selectedPeerSessionId ?? store.activeSession?.id ?? null;
+
+    if (!targetSessionId) {
+      this.disconnectAllSessions();
+      return;
+    }
+
+    const peerEntry = store.connectedPeers.find((p) => p.sessionId === targetSessionId);
+    this.closeSlot(targetSessionId, true);
+    store.removeConnectedPeer(targetSessionId);
+
+    const remaining = useAppStore.getState().connectedPeers.length;
+    if (remaining === 0) {
+      store.setAutoAcceptIncoming(false);
+      store.setStatusBanner({
+        kind: "info",
+        message: "Disconnected from peer. Ready to pair again.",
+      });
+    } else {
+      store.setStatusBanner({
+        kind: "info",
+        message: `Disconnected from ${peerEntry?.peer.name ?? "peer"}. Still connected to ${remaining} ${
+          remaining === 1 ? "device" : "devices"
+        }.`,
+      });
+    }
+  }
+
+  disconnectAllSessions(): void {
+    for (const sessionId of Array.from(this.slots.keys())) {
+      this.closeSlot(sessionId, true);
+    }
     this.activeSenderTransferIds.clear();
     this.seenBeamIds.clear();
     const store = useAppStore.getState();
-    store.setActiveSession(null);
-    store.setPairedPeer(null);
+    store.clearConnectedPeers();
     store.setAutoAcceptIncoming(false);
-    store.setConnectionTransport(null);
-    store.setRelayFallback(false);
     store.setStatusBanner({
       kind: "info",
-      message: "Disconnected from peer. Ready to pair again.",
+      message: "Disconnected from all devices. Ready to pair again.",
     });
-    setTimeout(() => {
-      this.intentionalDisconnect = false;
-    }, 100);
   }
 
-  private ensureRelayChannel(sessionId: string, remoteDeviceId: string): void {
-    if (!this.signaling) return;
-    if (
-      this.relayChannel &&
-      this.relayChannel.sessionId === sessionId &&
-      this.relayChannel.remoteDeviceId === remoteDeviceId &&
-      this.relayChannel.readyState !== "closed"
-    ) {
-      return;
+  private ensureRelayChannel(sessionId: string, remoteDeviceId: string): PeerConnectionSlot {
+    const slot = this.getOrCreateSlot(sessionId, remoteDeviceId);
+    if (!this.signaling) return slot;
+    if (slot.relayChannel && slot.relayChannel.readyState !== "closed") {
+      return slot;
     }
-    this.relayChannel?.close();
+    slot.relayChannel?.close();
     const relay = new RelayDataChannel(this.signaling, sessionId, remoteDeviceId);
-    this.relayChannel = relay;
-    this.relaySenderChannel = this.attachMuxChannel(relay, "turn", this.relayManager, false);
+    slot.relayChannel = relay;
+    slot.relaySenderChannel = this.attachMuxChannel(
+      slot,
+      relay,
+      "turn",
+      slot.relayTransferManager
+    );
+    return slot;
   }
 
   prepareReceiverConnection(sessionId: string, remoteDeviceId: string): void {
     const localDevice = useAppStore.getState().currentDevice;
     if (!localDevice || !this.signaling) return;
-    this.ensureRelayChannel(sessionId, remoteDeviceId);
-    if (this.connection) {
-      this.intentionalDisconnect = true;
-      this.connection.close();
-      this.intentionalDisconnect = false;
+    const slot = this.ensureRelayChannel(sessionId, remoteDeviceId);
+    if (slot.connection) {
+      slot.intentionalDisconnect = true;
+      slot.connection.close();
+      slot.intentionalDisconnect = false;
     }
-    this.connection = new ConnectionManager({
+    slot.connection = new ConnectionManager({
       sessionId,
       localDeviceId: localDevice.id,
       remoteDeviceId,
@@ -722,29 +915,28 @@ class DropLinkRuntime {
       iceServers: this.iceServers,
       connectionTimeoutMs: 8_000,
       onDataChannel: (channel) => {
-        this.attachDataChannel(channel, "p2p");
+        this.attachDataChannel(slot, channel, "p2p");
       },
       onStateChange: (connState, mode) => {
+        const store = useAppStore.getState();
         if (mode) {
-          useAppStore.getState().setConnectionTransport(mode);
-          useAppStore.getState().setRelayFallback(false);
+          store.updatePeerTransport(sessionId, mode, false);
         }
         if (connState === "connected_p2p" || connState === "connected_turn") {
-          useAppStore.getState().setStatusBanner({
+          store.setStatusBanner({
             kind: "success",
             message:
               connState === "connected_turn"
                 ? "Connected via TURN relay."
                 : "Direct peer-to-peer WebRTC DataChannel active.",
           });
-          if (useAppStore.getState().soundEnabled) {
+          if (store.soundEnabled) {
             playConnectedChime();
           }
         } else if (connState === "fallback_recommended" || connState === "failed") {
-          if (!this.dataChannel || this.dataChannel.readyState !== "open") {
-            useAppStore.getState().setConnectionTransport("turn");
-            useAppStore.getState().setRelayFallback(true);
-            useAppStore.getState().setStatusBanner({
+          if (!slot.dataChannel || slot.dataChannel.readyState !== "open") {
+            store.updatePeerTransport(sessionId, "turn", true);
+            store.setStatusBanner({
               kind: "success",
               message: "Direct encrypted relay active. Ready to share files and folders.",
             });
@@ -763,16 +955,16 @@ class DropLinkRuntime {
     if (!localDevice || !this.signaling) {
       throw new Error("Signaling is not connected");
     }
-    this.ensureRelayChannel(sessionId, remoteDeviceId);
+    const slot = this.ensureRelayChannel(sessionId, remoteDeviceId);
 
-    if (this.rtcOpenPromise && this.connection?.sessionId === sessionId) {
-      return this.rtcOpenPromise;
+    if (slot.rtcOpenPromise) {
+      return slot.rtcOpenPromise;
     }
 
-    if (this.connection) {
-      this.intentionalDisconnect = true;
-      this.connection.close();
-      this.intentionalDisconnect = false;
+    if (slot.connection) {
+      slot.intentionalDisconnect = true;
+      slot.connection.close();
+      slot.intentionalDisconnect = false;
     }
 
     const promise = new Promise<void>((resolve, reject) => {
@@ -780,7 +972,7 @@ class DropLinkRuntime {
         reject(new Error("WebRTC connection timed out"));
       }, 9_000);
 
-      this.connection = new ConnectionManager({
+      slot.connection = new ConnectionManager({
         sessionId,
         localDeviceId: localDevice.id,
         remoteDeviceId,
@@ -788,7 +980,7 @@ class DropLinkRuntime {
         iceServers: this.iceServers,
         connectionTimeoutMs: 8_000,
         onDataChannel: (channel) => {
-          this.attachDataChannel(channel, "p2p");
+          this.attachDataChannel(slot, channel, "p2p");
           if (channel.readyState === "open") {
             clearTimeout(timer);
             resolve();
@@ -802,27 +994,26 @@ class DropLinkRuntime {
           }
         },
         onStateChange: (connState, mode) => {
+          const store = useAppStore.getState();
           if (mode) {
-            useAppStore.getState().setConnectionTransport(mode);
-            useAppStore.getState().setRelayFallback(false);
+            store.updatePeerTransport(sessionId, mode, false);
           }
           if (connState === "connected_p2p" || connState === "connected_turn") {
-            useAppStore.getState().setStatusBanner({
+            store.setStatusBanner({
               kind: "success",
               message:
                 connState === "connected_turn"
                   ? "Connected via TURN relay."
                   : "Direct peer-to-peer WebRTC DataChannel active.",
             });
-            if (useAppStore.getState().soundEnabled) {
+            if (store.soundEnabled) {
               playConnectedChime();
             }
           } else if (connState === "fallback_recommended" || connState === "failed") {
             clearTimeout(timer);
-            if (!this.dataChannel || this.dataChannel.readyState !== "open") {
-              useAppStore.getState().setConnectionTransport("turn");
-              useAppStore.getState().setRelayFallback(true);
-              useAppStore.getState().setStatusBanner({
+            if (!slot.dataChannel || slot.dataChannel.readyState !== "open") {
+              store.updatePeerTransport(sessionId, "turn", true);
+              store.setStatusBanner({
                 kind: "success",
                 message: "Direct encrypted relay active. Ready to share files and folders.",
               });
@@ -833,37 +1024,38 @@ class DropLinkRuntime {
       });
 
       if (initiator) {
-        void this.connection.initiateConnection().catch((err) => {
+        void slot.connection.initiateConnection().catch((err) => {
           clearTimeout(timer);
           reject(err);
         });
       }
     }).finally(() => {
-      if (this.rtcOpenPromise === promise) {
-        this.rtcOpenPromise = null;
+      if (slot.rtcOpenPromise === promise) {
+        slot.rtcOpenPromise = null;
       }
     });
 
-    this.rtcOpenPromise = promise;
+    slot.rtcOpenPromise = promise;
     return promise;
   }
 
   private attachDataChannel(
+    slot: PeerConnectionSlot,
     channel: RTCDataChannel,
     mode: Extract<TransportMode, "p2p" | "turn">
   ): void {
-    this.dataChannel = channel;
-    this.senderChannel = this.attachMuxChannel(channel, mode, this.manager, true);
+    slot.dataChannel = channel;
+    slot.senderChannel = this.attachMuxChannel(slot, channel, mode, slot.transferManager);
 
     channel.onclose = () => {
-      if (this.dataChannel !== channel) return;
-      this.dataChannel = null;
-      this.senderChannel = null;
-      if (!this.intentionalDisconnect) {
+      if (slot.dataChannel !== channel) return;
+      slot.dataChannel = null;
+      slot.senderChannel = null;
+      if (!slot.intentionalDisconnect) {
         const store = useAppStore.getState();
-        if (store.activeSession?.status === "paired" && this.relayChannel?.readyState === "open") {
-          store.setConnectionTransport("turn");
-          store.setRelayFallback(true);
+        const stillPaired = store.connectedPeers.some((p) => p.sessionId === slot.sessionId);
+        if (stillPaired && slot.relayChannel?.readyState === "open") {
+          store.updatePeerTransport(slot.sessionId, "turn", true);
           store.setStatusBanner({
             kind: "info",
             message: "Direct WebRTC closed; switched to direct peer relay.",
@@ -875,16 +1067,24 @@ class DropLinkRuntime {
 
   private handleSidebandText(
     rawText: string,
-    replyTarget?: { sessionId: string; remoteDeviceId: string }
+    ctx: { sessionId: string; remoteDeviceId: string }
   ): void {
     try {
-      const parsed = JSON.parse(rawText) as Partial<
-        SidebandBeamPayload | SidebandBeamAckPayload | SidebandRenamePayload
-      >;
+      const parsed = JSON.parse(rawText) as Partial<SidebandPayload>;
       if (parsed.kind === "peer_rename" && typeof parsed.name === "string" && parsed.name.trim()) {
+        useAppStore.getState().updatePeerName(ctx.remoteDeviceId, parsed.name.trim());
+        return;
+      }
+      if (parsed.kind === "peer_disconnect") {
         const store = useAppStore.getState();
-        if (store.pairedPeer) {
-          store.setPairedPeer({ ...store.pairedPeer, name: parsed.name.trim() });
+        const peerEntry = store.connectedPeers.find((p) => p.sessionId === ctx.sessionId);
+        this.closeSlot(ctx.sessionId, false);
+        store.removeConnectedPeer(ctx.sessionId);
+        if (peerEntry) {
+          store.setStatusBanner({
+            kind: "info",
+            message: `${peerEntry.peer.name} disconnected.`,
+          });
         }
         return;
       }
@@ -895,6 +1095,9 @@ class DropLinkRuntime {
       if (parsed.kind === "beam_text" && typeof parsed.text === "string" && parsed.text.trim()) {
         const id = parsed.id ?? crypto.randomUUID();
         const store = useAppStore.getState();
+        const peerEntry = store.connectedPeers.find(
+          (p) => p.sessionId === ctx.sessionId || p.peer.deviceId === ctx.remoteDeviceId
+        );
         const alreadySeen =
           this.seenBeamIds.has(id) || store.beamMessages.some((m) => m.id === id);
 
@@ -910,33 +1113,26 @@ class DropLinkRuntime {
             text: parsed.text,
             sentAt: parsed.sentAt ?? new Date().toISOString(),
             isUrl: looksLikeUrl(parsed.text),
+            sessionId: ctx.sessionId,
+            peerDeviceId: ctx.remoteDeviceId,
+            peerName: peerEntry?.peer.name ?? store.pairedPeer?.name ?? "Peer",
           });
           if (store.soundEnabled) {
             playBeamChime();
           }
         }
 
-        // Confirm receipt back to sender over whichever path(s) are open
+        // Confirm receipt back to sender over whichever path(s) are open for this peer
         const ackPayload: SidebandBeamAckPayload = { kind: "beam_ack", id };
         const serializedAck = JSON.stringify(ackPayload);
-        if (this.dataChannel?.readyState === "open") {
-          try {
-            this.dataChannel.send(serializedAck);
-          } catch {
-            // ignore
-          }
-        }
-        if (this.relayChannel?.readyState === "open") {
-          try {
-            this.relayChannel.sendText(serializedAck);
-          } catch {
-            // ignore
-          }
-        } else if (replyTarget && this.signaling?.isConnected) {
+        const slot = this.slots.get(ctx.sessionId);
+        if (slot) {
+          this.sendSidebandOnSlot(slot, serializedAck);
+        } else if (this.signaling?.isConnected) {
           this.signaling.send({
             type: "transfer_control",
-            sessionId: replyTarget.sessionId,
-            targetDeviceId: replyTarget.remoteDeviceId,
+            sessionId: ctx.sessionId,
+            targetDeviceId: ctx.remoteDeviceId,
             payload: { relayKind: "text", text: serializedAck },
           });
         }
@@ -947,15 +1143,19 @@ class DropLinkRuntime {
   }
 
   private attachMuxChannel(
+    slot: PeerConnectionSlot,
     channel: DataChannelLike,
     mode: Extract<TransportMode, "p2p" | "turn">,
-    mgr: TransferManager,
-    _isPrimaryRtc: boolean
+    mgr: TransferManager
   ): DataChannelLike {
     const { senderChannel, receiverChannel } = createDataChannelMux(
       channel,
       () => this.activeSenderTransferIds,
-      (rawText) => this.handleSidebandText(rawText)
+      (rawText) =>
+        this.handleSidebandText(rawText, {
+          sessionId: slot.sessionId,
+          remoteDeviceId: slot.remoteDeviceId,
+        })
     );
 
     const chunksByFile = new Map<string, Array<{ offset: number; data: Uint8Array }>>();
@@ -1057,23 +1257,30 @@ class DropLinkRuntime {
     return senderChannel;
   }
 
-  async sendBeamText(rawText: string): Promise<void> {
+  private resolveTargetPeers(explicitSessionIds?: string[]): ConnectedPeerEntry[] {
+    const state = useAppStore.getState();
+    if (explicitSessionIds && explicitSessionIds.length > 0) {
+      const idSet = new Set(explicitSessionIds);
+      return state.connectedPeers.filter((p) => idSet.has(p.sessionId));
+    }
+    if (state.sendToAllPeers && state.connectedPeers.length > 1) {
+      return state.connectedPeers;
+    }
+    const selected =
+      state.connectedPeers.find((p) => p.sessionId === state.selectedPeerSessionId) ??
+      state.connectedPeers[0];
+    return selected ? [selected] : [];
+  }
+
+  async sendBeamText(rawText: string, targetSessionIds?: string[]): Promise<void> {
     const text = rawText.trim();
     if (!text) return;
     const state = useAppStore.getState();
     const device = state.currentDevice;
-    const session = state.activeSession;
-    if (!device || !session || session.status !== "paired") {
+    const targets = this.resolveTargetPeers(targetSessionIds);
+    if (!device || targets.length === 0) {
       throw new Error("Connect to a device first to beam text or links.");
     }
-
-    const targetId =
-      (session.creatorDeviceId === device.id ? session.peerDeviceId : session.creatorDeviceId) ??
-      state.pairedPeer?.deviceId;
-    if (!targetId) {
-      throw new Error("Peer device is not available.");
-    }
-    this.ensureRelayChannel(session.id, targetId);
 
     const payload: SidebandBeamPayload = {
       kind: "beam_text",
@@ -1083,32 +1290,12 @@ class DropLinkRuntime {
     };
     const serialized = JSON.stringify(payload);
 
-    // Dual-path guaranteed delivery: send over WebRTC DataChannel when open AND over
-    // the paired signaling WebSocket relay. Receiver deduplicates by payload.id and acks back.
     let sentViaAny = false;
-    if (this.dataChannel && this.dataChannel.readyState === "open") {
-      try {
-        this.dataChannel.send(serialized);
+    for (const target of targets) {
+      const slot = this.ensureRelayChannel(target.sessionId, target.peer.deviceId);
+      if (this.sendSidebandOnSlot(slot, serialized)) {
         sentViaAny = true;
-      } catch {
-        // fall through to signaling relay
       }
-    }
-    if (this.relayChannel && this.relayChannel.readyState === "open") {
-      try {
-        this.relayChannel.sendText(serialized);
-        sentViaAny = true;
-      } catch {
-        // ignore if primary RTC already delivered
-      }
-    } else if (this.signaling?.isConnected) {
-      this.signaling.send({
-        type: "transfer_control",
-        sessionId: session.id,
-        targetDeviceId: targetId,
-        payload: { relayKind: "text", text: serialized },
-      });
-      sentViaAny = true;
     }
 
     if (!sentViaAny) {
@@ -1116,6 +1303,7 @@ class DropLinkRuntime {
     }
 
     this.seenBeamIds.add(payload.id);
+    const singleTarget = targets.length === 1 ? targets[0] : null;
     useAppStore.getState().addBeamMessage({
       id: payload.id,
       direction: "sent",
@@ -1123,30 +1311,24 @@ class DropLinkRuntime {
       sentAt: payload.sentAt,
       isUrl: looksLikeUrl(payload.text),
       delivered: false,
+      ...(singleTarget
+        ? {
+            sessionId: singleTarget.sessionId,
+            peerDeviceId: singleTarget.peer.deviceId,
+          }
+        : {}),
+      peerName: singleTarget
+        ? singleTarget.peer.name
+        : `All (${targets.length}) devices`,
     });
   }
 
-  async sendFilesToSession(
+  private async sendFilesToPeerEntry(
     files: File[],
-    _options?: { forceCloud?: boolean; encryptE2ee?: boolean }
+    target: ConnectedPeerEntry,
+    localDeviceId: string
   ): Promise<void> {
-    const state = useAppStore.getState();
-    const device = state.currentDevice;
-    const session = state.activeSession;
-    if (!device) {
-      throw new Error("Local device is not registered");
-    }
-    if (!session || session.status !== "paired") {
-      throw new Error("Connect to a device first before sending files.");
-    }
-
-    const targetId =
-      session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
-    if (!targetId) {
-      throw new Error("Peer device is not available.");
-    }
-
-    this.ensureRelayChannel(session.id, targetId);
+    const slot = this.ensureRelayChannel(target.sessionId, target.peer.deviceId);
 
     const sources: ChunkSource[] = files.map((file) => ({
       fileId: crypto.randomUUID(),
@@ -1159,32 +1341,30 @@ class DropLinkRuntime {
       },
     }));
 
-    // Wait briefly if WebRTC handshake is currently in-flight
-    if ((!this.dataChannel || this.dataChannel.readyState !== "open") && this.rtcOpenPromise) {
-      await this.rtcOpenPromise.catch(() => {});
-    } else if (!this.dataChannel || this.dataChannel.readyState !== "open") {
-      if (!this.connection) {
-        await this.openPeerConnection(session.id, targetId, true).catch(() => {});
+    if ((!slot.dataChannel || slot.dataChannel.readyState !== "open") && slot.rtcOpenPromise) {
+      await slot.rtcOpenPromise.catch(() => {});
+    } else if (!slot.dataChannel || slot.dataChannel.readyState !== "open") {
+      if (!slot.connection) {
+        await this.openPeerConnection(target.sessionId, target.peer.deviceId, true).catch(() => {});
       }
     }
 
     const useRtc =
-      this.dataChannel && this.senderChannel && this.dataChannel.readyState === "open";
-    const activeChannel = useRtc ? this.senderChannel : this.relaySenderChannel;
-    const activeMgr = useRtc ? this.manager : this.relayManager;
+      slot.dataChannel && slot.senderChannel && slot.dataChannel.readyState === "open";
+    const activeChannel = useRtc ? slot.senderChannel : slot.relaySenderChannel;
+    const activeMgr = useRtc ? slot.transferManager : slot.relayTransferManager;
     const mode: Extract<TransportMode, "p2p" | "turn"> = useRtc
-      ? useAppStore.getState().connectionTransport === "turn"
+      ? target.transport === "turn"
         ? "turn"
         : "p2p"
       : "turn";
 
     if (!activeChannel || activeChannel.readyState !== "open") {
-      throw new Error("Signaling connection is offline. Reconnect and try again.");
+      throw new Error(`Connection to ${target.peer.name} is offline. Reconnect and try again.`);
     }
 
     if (!useRtc) {
-      useAppStore.getState().setConnectionTransport("turn");
-      useAppStore.getState().setRelayFallback(true);
+      useAppStore.getState().updatePeerTransport(target.sessionId, "turn", true);
     }
 
     const transferId = crypto.randomUUID();
@@ -1193,9 +1373,9 @@ class DropLinkRuntime {
     try {
       await activeMgr.startP2PSend({
         transferId,
-        sessionId: session.id,
-        senderDeviceId: device.id,
-        receiverDeviceId: targetId,
+        sessionId: target.sessionId,
+        senderDeviceId: localDeviceId,
+        receiverDeviceId: target.peer.deviceId,
         channel: activeChannel,
         files: sources,
         transportMode: mode,
@@ -1206,21 +1386,41 @@ class DropLinkRuntime {
     }
   }
 
+  async sendFilesToSession(
+    files: File[],
+    options?: { forceCloud?: boolean; encryptE2ee?: boolean; targetSessionIds?: string[] }
+  ): Promise<void> {
+    const state = useAppStore.getState();
+    const device = state.currentDevice;
+    if (!device) {
+      throw new Error("Local device is not registered");
+    }
+    const targets = this.resolveTargetPeers(options?.targetSessionIds);
+    if (targets.length === 0) {
+      throw new Error("Connect to a device first before sending files.");
+    }
+
+    const results = await Promise.allSettled(
+      targets.map((target) => this.sendFilesToPeerEntry(files, target, device.id))
+    );
+    const rejected = results.filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected"
+    );
+    if (rejected.length > 0) {
+      const firstErr = rejected[0]?.reason;
+      throw firstErr instanceof Error ? firstErr : new Error("Failed to send files to peer.");
+    }
+  }
+
   disconnect(): void {
-    this.intentionalDisconnect = true;
-    this.connection?.close();
-    this.connection = null;
-    this.dataChannel = null;
-    this.senderChannel = null;
-    this.relayChannel?.close();
-    this.relayChannel = null;
-    this.relaySenderChannel = null;
-    this.rtcOpenPromise = null;
+    for (const sessionId of Array.from(this.slots.keys())) {
+      this.closeSlot(sessionId, false);
+    }
     this.activeSenderTransferIds.clear();
+    this.seenBeamIds.clear();
     this.signaling?.disconnect();
     this.signaling = null;
     useAppStore.getState().setWsConnected(false);
-    this.intentionalDisconnect = false;
   }
 }
 

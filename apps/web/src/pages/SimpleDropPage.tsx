@@ -34,6 +34,7 @@ import {
   MessageSquare,
   Package,
   Pencil,
+  Plus,
   QrCode,
   RefreshCw,
   Send,
@@ -42,6 +43,7 @@ import {
   Trash2,
   Unplug,
   UploadCloud,
+  Users,
   Volume2,
   VolumeX,
   Wifi,
@@ -134,7 +136,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     currentDevice,
     nearbyDevices,
     activeSession,
+    qrInviteSession,
     pairedPeer,
+    connectedPeers,
+    selectedPeerSessionId,
+    sendToAllPeers,
     wsConnected,
     serverWaking,
     connectionError,
@@ -150,7 +156,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     pendingPairingPrompt,
     pendingTransferPrompt,
     statusBanner,
-    setActiveSession,
+    setQrInviteSession,
+    selectConnectedPeer,
+    setSendToAllPeers,
     setAutoAcceptIncoming,
     setSoundEnabled,
     clearBeamMessages,
@@ -169,6 +177,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [zipping, setZipping] = useState(false);
   const [autoAcceptPromptChoice, setAutoAcceptPromptChoice] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [addDeviceModalOpen, setAddDeviceModalOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -195,8 +204,10 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const autoJoinedRef = useRef(false);
   const dragCounterRef = useRef(0);
 
-  const isPaired = activeSession?.status === "paired";
+  const isPaired = connectedPeers.length > 0 || activeSession?.status === "paired";
   const isPendingApproval = activeSession?.status === "pending_approval";
+  const qrSourceSession =
+    qrInviteSession ?? (activeSession?.status === "open" ? activeSession : null);
   const supportsSaveFolder =
     typeof window !== "undefined" &&
     "showDirectoryPicker" in (window as unknown as Record<string, unknown>);
@@ -241,17 +252,18 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     }
   }, [pairedMobileTab]);
 
-  // Auto-generate a QR pairing session as soon as the device connects
+  // Auto-generate a QR pairing session when unpaired OR when opening "Add Device" modal while paired
   useEffect(() => {
-    if (!currentDevice || !wsConnected || activeSession) return;
+    if (!currentDevice || !wsConnected || qrSourceSession) return;
+    if (isPaired && !addDeviceModalOpen) return;
     void apiClient
       .createSession({
         deviceId: currentDevice.id,
         pairingMethod: "qr",
       })
-      .then(setActiveSession)
+      .then(setQrInviteSession)
       .catch(() => {});
-  }, [currentDevice, wsConnected, activeSession, setActiveSession]);
+  }, [currentDevice, wsConnected, qrSourceSession, isPaired, addDeviceModalOpen, setQrInviteSession]);
 
   // Re-sync nearby Wi-Fi devices whenever the browser tab regains focus or network returns
   useEffect(() => {
@@ -273,21 +285,21 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
 
   // Live QR countdown & auto-refresh when an open QR session expires
   useEffect(() => {
-    if (!activeSession?.expiresAt || activeSession.status !== "open") {
+    if (!qrSourceSession?.expiresAt || qrSourceSession.status !== "open") {
       setTtlRemainingSec(null);
       return;
     }
-    const expiresMs = new Date(activeSession.expiresAt).getTime();
+    const expiresMs = new Date(qrSourceSession.expiresAt).getTime();
     if (!Number.isFinite(expiresMs)) return;
 
     const update = () => {
       const rem = Math.ceil((expiresMs - Date.now()) / 1000);
       if (rem <= 0) {
         setTtlRemainingSec(0);
-        if (currentDevice && wsConnected) {
+        if (currentDevice && wsConnected && (!isPaired || addDeviceModalOpen)) {
           void apiClient
             .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
-            .then(setActiveSession)
+            .then(setQrInviteSession)
             .catch(() => {});
         }
       } else {
@@ -298,7 +310,16 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [activeSession?.id, activeSession?.expiresAt, activeSession?.status, currentDevice, wsConnected, setActiveSession]);
+  }, [
+    qrSourceSession?.id,
+    qrSourceSession?.expiresAt,
+    qrSourceSession?.status,
+    currentDevice,
+    wsConnected,
+    isPaired,
+    addDeviceModalOpen,
+    setQrInviteSession,
+  ]);
 
   // Handle Android app shortcuts (`?action=scan`) and OS Share Target intake (`?shared=1`)
   useEffect(() => {
@@ -416,7 +437,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (pendingTransferPrompt) {
+      if (addDeviceModalOpen) {
+        setAddDeviceModalOpen(false);
+      } else if (pendingTransferPrompt) {
         pendingTransferPrompt.resolve(false);
         setPendingTransferPrompt(null);
       } else if (pendingPairingPrompt) {
@@ -430,6 +453,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    addDeviceModalOpen,
     pendingTransferPrompt,
     pendingPairingPrompt,
     setPendingTransferPrompt,
@@ -443,6 +467,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     try {
       await droplinkRuntime.joinWithQrOrCode(codeInput.trim());
       setCodeInput("");
+      setAddDeviceModalOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid or expired code");
     } finally {
@@ -452,6 +477,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
 
   const handleScanDetected = useCallback((value: string) => {
     setScannerOpen(false);
+    setAddDeviceModalOpen(false);
     setError(null);
     void droplinkRuntime.joinWithQrOrCode(value).catch((err) => {
       setError(err instanceof Error ? err.message : "QR code invalid or expired");
@@ -601,8 +627,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   };
 
   const appOrigin = (PUBLIC_APP_URL || window.location.origin).replace(/\/+$/, "");
-  const qrUrl = activeSession?.qrToken
-    ? `${appOrigin}/?pair=${encodeURIComponent(activeSession.qrToken)}`
+  const qrUrl = qrSourceSession?.qrToken
+    ? `${appOrigin}/?pair=${encodeURIComponent(qrSourceSession.qrToken)}`
     : "";
 
   const transferList = useMemo(() => Object.values(activeTransfers), [activeTransfers]);
@@ -618,6 +644,18 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     () => nearbyDevices.filter((d) => d.deviceId !== currentDevice?.id),
     [nearbyDevices, currentDevice?.id]
   );
+  const connectedPeerDeviceIds = useMemo(
+    () => new Set(connectedPeers.map((p) => p.peer.deviceId)),
+    [connectedPeers]
+  );
+  const unconnectedNearbyDevices = useMemo(
+    () => visibleNearbyDevices.filter((d) => !connectedPeerDeviceIds.has(d.deviceId)),
+    [visibleNearbyDevices, connectedPeerDeviceIds]
+  );
+  const activeTargetLabel =
+    sendToAllPeers && connectedPeers.length > 1
+      ? `All (${connectedPeers.length}) devices`
+      : pairedPeer?.name ?? "Connected Device";
   const hasFinishedTransfers = transferList.some(
     (t) => t.status === "completed" || t.status === "failed" || t.status === "cancelled"
   );
@@ -686,7 +724,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
 
             {isPaired && (
               <span className="hidden sm:inline-flex font-mono px-2.5 py-1 rounded-md bg-[#B8F36B]/15 border border-[#B8F36B]/40 text-[#B8F36B] uppercase text-[11px]">
-                {isRelayFallback ? "RELAY" : connectionTransport ?? "PAIRED"}
+                {connectedPeers.length > 1
+                  ? `${connectedPeers.length} PEERS`
+                  : isRelayFallback
+                  ? "RELAY"
+                  : connectionTransport ?? "PAIRED"}
               </span>
             )}
 
@@ -888,34 +930,40 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                 </section>
               )}
 
-              {/* Connected Peer Panel */}
+              {/* Connected Devices Panel (supports 1 or multiple simultaneous peers) */}
               <section className="md:col-span-7 lg:col-span-1 bg-[#191D19] border border-[#B8F36B]/45 rounded-xl p-3.5 sm:p-4 space-y-3.5 lg:space-y-4">
-                <div className="flex items-center justify-between gap-3 min-w-0">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-[#B8F36B]/15 border border-[#B8F36B]/30 flex items-center justify-center shrink-0">
-                      {pairedPeer?.platform === "android" || pairedPeer?.platform === "ios" ? (
-                        <Smartphone className="w-4 h-4 sm:w-5 sm:h-5 text-[#B8F36B]" />
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-[#B8F36B]/15 border border-[#B8F36B]/30 flex items-center justify-center shrink-0">
+                      {connectedPeers.length > 1 ? (
+                        <Users className="w-4 h-4 text-[#B8F36B]" />
+                      ) : pairedPeer?.platform === "android" || pairedPeer?.platform === "ios" ? (
+                        <Smartphone className="w-4 h-4 text-[#B8F36B]" />
                       ) : (
-                        <Laptop className="w-4 h-4 sm:w-5 sm:h-5 text-[#B8F36B]" />
+                        <Laptop className="w-4 h-4 text-[#B8F36B]" />
                       )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h2 className="text-sm font-semibold truncate">
-                          {pairedPeer?.name ?? "Connected Device"}
+                          {connectedPeers.length > 1
+                            ? `Connected (${connectedPeers.length})`
+                            : pairedPeer?.name ?? "Connected Device"}
                         </h2>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] border border-[#75D69A]/30">
-                          <ShieldCheck className="w-3 h-3" />
-                          <span>
-                            {isRelayFallback
-                              ? "Direct Relay"
-                              : connectionTransport === "turn"
-                              ? "TURN Relay"
-                              : connectionTransport === "p2p"
-                              ? "P2P Direct"
-                              : "Paired"}
+                        {connectedPeers.length <= 1 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] border border-[#75D69A]/30">
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>
+                              {isRelayFallback
+                                ? "Direct Relay"
+                                : connectionTransport === "turn"
+                                ? "TURN Relay"
+                                : connectionTransport === "p2p"
+                                ? "P2P Direct"
+                                : "Paired"}
+                            </span>
                           </span>
-                        </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-[#9AA297] font-mono tabular-nums mt-0.5 lg:hidden">
                         {sessionStats.filesSent} sent ({formatBytes(sessionStats.bytesSent)}) ·{" "}
@@ -923,7 +971,107 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                       </p>
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setAddDeviceModalOpen(true)}
+                    title="Connect another device via QR or pairing code"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold bg-[#202520] border border-[#303730] text-[#B8F36B] hover:border-[#B8F36B] transition-colors shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add QR</span>
+                  </button>
                 </div>
+
+                {/* Multi-peer Switcher & Broadcast Toggle (when 2+ devices are connected) */}
+                {connectedPeers.length > 1 && (
+                  <div className="space-y-2.5 pt-2.5 border-t border-[#303730]">
+                    <div
+                      role="group"
+                      aria-label="Send target mode"
+                      className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#151815] border border-[#303730]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSendToAllPeers(false)}
+                        className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors truncate ${
+                          !sendToAllPeers
+                            ? "bg-[#B8F36B] text-[#101210]"
+                            : "text-[#9AA297] hover:text-[#F4F6F0]"
+                        }`}
+                      >
+                        Selected Peer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSendToAllPeers(true)}
+                        className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors truncate ${
+                          sendToAllPeers
+                            ? "bg-[#B8F36B] text-[#101210]"
+                            : "text-[#9AA297] hover:text-[#F4F6F0]"
+                        }`}
+                      >
+                        All ({connectedPeers.length}) Devices
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {connectedPeers.map((entry) => {
+                        const isSelected =
+                          !sendToAllPeers && entry.sessionId === selectedPeerSessionId;
+                        return (
+                          <div
+                            key={entry.sessionId}
+                            className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                              sendToAllPeers || isSelected
+                                ? "bg-[#B8F36B]/10 border-[#B8F36B]/45"
+                                : "bg-[#202520] border-[#303730] hover:border-[#424B42]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSendToAllPeers(false);
+                                selectConnectedPeer(entry.sessionId);
+                              }}
+                              className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                            >
+                              {entry.peer.platform === "android" ||
+                              entry.peer.platform === "ios" ? (
+                                <Smartphone className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                              ) : (
+                                <Laptop className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium text-[#F4F6F0] truncate">
+                                  {entry.peer.name}
+                                </p>
+                                <p className="text-[10px] font-mono text-[#75D69A] uppercase">
+                                  {entry.isRelayFallback
+                                    ? "Direct Relay"
+                                    : entry.transport === "turn"
+                                    ? "TURN Relay"
+                                    : entry.transport === "p2p"
+                                    ? "P2P Direct"
+                                    : "Paired"}
+                                </p>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => droplinkRuntime.disconnectSession(entry.sessionId)}
+                              aria-label={`Disconnect ${entry.peer.name}`}
+                              title={`Disconnect ${entry.peer.name}`}
+                              className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#FF7474] hover:border-[#FF7474]/60 transition-colors shrink-0"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Live Session Stats (Desktop sidebar tiles) */}
                 <div className="hidden lg:grid grid-cols-2 gap-2 pt-3 border-t border-[#303730]">
@@ -947,7 +1095,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     type="button"
                     onClick={() => setAutoAcceptIncoming(!autoAcceptIncoming)}
                     aria-pressed={autoAcceptIncoming}
-                    title="Automatically accept incoming files from this device without a prompt"
+                    title="Automatically accept incoming files from connected devices without a prompt"
                     className={`inline-flex items-center justify-center lg:justify-between gap-2 px-3 py-2.5 sm:py-2 rounded-md text-xs font-medium border transition-colors ${
                       autoAcceptIncoming
                         ? "bg-[#B8F36B]/15 border-[#B8F36B]/50 text-[#B8F36B]"
@@ -982,30 +1130,46 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   )}
                   <button
                     type="button"
-                    onClick={() => droplinkRuntime.disconnectSession()}
+                    onClick={() =>
+                      connectedPeers.length > 1
+                        ? droplinkRuntime.disconnectAllSessions()
+                        : droplinkRuntime.disconnectSession()
+                    }
                     className={`${
                       supportsSaveFolder ? "col-span-2 sm:col-span-1" : ""
                     } inline-flex items-center justify-center lg:justify-start gap-1.5 px-3 py-2.5 sm:py-2 rounded-md text-xs font-medium bg-[#202520] border border-[#303730] text-[#F4F6F0] hover:border-[#FF7474]/60 hover:text-[#FF7474] transition-colors`}
                   >
                     <Unplug className="w-3.5 h-3.5 shrink-0" />
-                    <span>Disconnect</span>
+                    <span>{connectedPeers.length > 1 ? "Disconnect All" : "Disconnect"}</span>
                   </button>
                 </div>
               </section>
 
-              {/* Same-Network Radar (Desktop sidebar context) */}
-              <section className="hidden lg:block bg-[#191D19] border border-[#303730] rounded-xl p-4 space-y-3">
+              {/* Same-Network Radar: always lets you connect additional nearby devices without disconnecting */}
+              <section
+                className={`${
+                  unconnectedNearbyDevices.length > 0 ? "block" : "hidden lg:block"
+                } md:col-span-12 lg:col-span-1 bg-[#191D19] border border-[#303730] rounded-xl p-3.5 sm:p-4 space-y-3`}
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Wifi className={`w-3.5 h-3.5 text-[#B8F36B] ${wsConnected ? "" : "opacity-50"}`} />
-                    <h3 className="text-xs font-semibold">Same Wi-Fi</h3>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Wifi
+                      className={`w-3.5 h-3.5 text-[#B8F36B] shrink-0 ${
+                        wsConnected ? "" : "opacity-50"
+                      }`}
+                    />
+                    <h3 className="text-xs font-semibold truncate">
+                      {unconnectedNearbyDevices.length > 0
+                        ? `Add Nearby Device (${unconnectedNearbyDevices.length})`
+                        : "Same Wi-Fi"}
+                    </h3>
                   </div>
                   <button
                     type="button"
                     onClick={() => droplinkRuntime.refreshNearbyDevices()}
                     aria-label="Refresh nearby devices"
                     title="Refresh nearby devices"
-                    className="p-1 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                    className="p-1 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors shrink-0"
                   >
                     <RefreshCw className="w-3 h-3" />
                   </button>
@@ -1013,20 +1177,48 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
 
                 {visibleNearbyDevices.length === 0 ? (
                   <p className="text-[11px] text-[#9AA297] leading-relaxed">
-                    No other devices detected on this network.
+                    No other devices detected on this network. Use Add QR above to pair across
+                    networks.
                   </p>
                 ) : (
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
                     {visibleNearbyDevices.map((dev) => {
-                      const isCurrentPeer = dev.deviceId === pairedPeer?.deviceId;
+                      const connectedEntry = connectedPeers.find(
+                        (p) => p.peer.deviceId === dev.deviceId
+                      );
+                      const isInviting = invitingDeviceId === dev.deviceId;
+                      if (connectedEntry) {
+                        return (
+                          <button
+                            key={dev.deviceId}
+                            type="button"
+                            onClick={() => {
+                              setSendToAllPeers(false);
+                              selectConnectedPeer(connectedEntry.sessionId);
+                            }}
+                            className="w-full px-2.5 py-2 rounded-lg border bg-[#B8F36B]/10 border-[#B8F36B]/35 flex items-center justify-between gap-2 text-left transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {dev.platform === "android" ? (
+                                <Smartphone className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                              ) : (
+                                <Laptop className="w-3.5 h-3.5 text-[#B8F36B] shrink-0" />
+                              )}
+                              <span className="text-xs font-medium truncate">{dev.name}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-[#75D69A] shrink-0">
+                              CONNECTED
+                            </span>
+                          </button>
+                        );
+                      }
                       return (
-                        <div
+                        <button
                           key={dev.deviceId}
-                          className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 ${
-                            isCurrentPeer
-                              ? "bg-[#B8F36B]/10 border-[#B8F36B]/35"
-                              : "bg-[#202520] border-[#303730]"
-                          }`}
+                          type="button"
+                          disabled={Boolean(invitingDeviceId)}
+                          onClick={() => void handleInviteDevice(dev.deviceId)}
+                          className="w-full px-2.5 py-2 rounded-lg border bg-[#202520] border-[#303730] hover:border-[#B8F36B] disabled:opacity-60 flex items-center justify-between gap-2 text-left transition-colors"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             {dev.platform === "android" ? (
@@ -1036,16 +1228,17 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                             )}
                             <span className="text-xs font-medium truncate">{dev.name}</span>
                           </div>
-                          {isCurrentPeer ? (
-                            <span className="text-[10px] font-mono text-[#75D69A] shrink-0">
-                              ACTIVE
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-mono text-[#9AA297] uppercase shrink-0">
-                              {dev.platform}
-                            </span>
-                          )}
-                        </div>
+                          <span className="text-xs font-semibold text-[#B8F36B] shrink-0 inline-flex items-center gap-1">
+                            {isInviting ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Connecting</span>
+                              </>
+                            ) : (
+                              "Connect"
+                            )}
+                          </span>
+                        </button>
                       );
                     })}
                   </div>
@@ -1183,7 +1376,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                       <UploadCloud className="w-6 h-6 text-[#B8F36B]" />
                     </div>
                     <p className="text-sm sm:text-base font-medium max-w-md">
-                      Drop files or folders anywhere, paste an image, or tap to send
+                      {connectedPeers.length > 1
+                        ? `Drop files or folders to send to ${activeTargetLabel}`
+                        : "Drop files or folders anywhere, paste an image, or tap to send"}
                     </p>
                     <p className="text-xs text-[#9AA297] mt-1.5 max-w-md">
                       Direct WebRTC DataChannel · DTLS encrypted · SHA-256 verified · Ctrl+V paste
@@ -1365,6 +1560,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     <div className="flex items-center gap-2 min-w-0">
                       <MessageSquare className="w-4 h-4 text-[#B8F36B] shrink-0" />
                       <h2 className="text-sm font-semibold truncate">Instant Messages</h2>
+                      {connectedPeers.length > 1 && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#202520] border border-[#303730] text-[#B8F36B] truncate">
+                          {activeTargetLabel}
+                        </span>
+                      )}
                     </div>
                     {beamMessages.length > 0 ? (
                       <button
@@ -1391,7 +1591,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                         <p className="text-xs font-medium text-[#F4F6F0]">No messages yet</p>
                         <p className="text-[11px] text-[#9AA297] leading-relaxed max-w-[240px]">
                           Send links, Wi-Fi passwords, or quick notes straight to{" "}
-                          {pairedPeer?.name ?? "your peer"}.
+                          {activeTargetLabel}.
                         </p>
                       </div>
                     ) : (
@@ -1412,7 +1612,11 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                                   isReceived ? "text-[#B8F36B]" : "text-[#F4F6F0]"
                                 }`}
                               >
-                                {isReceived ? pairedPeer?.name ?? "Peer" : "You"}
+                                {isReceived
+                                  ? msg.peerName ?? pairedPeer?.name ?? "Peer"
+                                  : connectedPeers.length > 1 && msg.peerName
+                                  ? `You · ${msg.peerName}`
+                                  : "You"}
                               </span>
                               <span className="font-mono text-[#9AA297] tabular-nums shrink-0 inline-flex items-center gap-1">
                                 <span>
@@ -1799,7 +2003,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   </button>
                 </div>
 
-                {activeSession?.pairingCode ? (
+                {qrSourceSession?.pairingCode ? (
                   <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-4 p-4 rounded-lg bg-[#202520] border border-[#303730]">
                     {qrUrl && (
                       <div className="p-2.5 bg-[#F4F6F0] rounded-lg shrink-0">
@@ -1822,14 +2026,14 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           data-testid="pairing-code-value"
                           className="text-lg font-mono font-semibold tracking-widest text-[#B8F36B]"
                         >
-                          {activeSession.pairingCode}
+                          {qrSourceSession.pairingCode}
                         </span>
                         <button
                           type="button"
                           aria-label="Copy pairing code"
                           title="Copy code"
                           onClick={() => {
-                            void navigator.clipboard?.writeText(activeSession.pairingCode ?? "");
+                            void navigator.clipboard?.writeText(qrSourceSession.pairingCode ?? "");
                             setCopiedCode(true);
                             setTimeout(() => setCopiedCode(false), 1500);
                           }}
@@ -1867,7 +2071,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                           currentDevice &&
                           void apiClient
                             .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
-                            .then(setActiveSession)
+                            .then(setQrInviteSession)
                         }
                         className="inline-flex items-center gap-1 text-[11px] text-[#9AA297] hover:text-[#F4F6F0] underline"
                       >
@@ -2058,6 +2262,154 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
         <Suspense fallback={null}>
           <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
         </Suspense>
+      )}
+
+      {/* Add Another Device Modal (pair 2nd / 3rd+ device via QR or 8-char code while already connected) */}
+      {addDeviceModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-device-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAddDeviceModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md bg-[#191D19] border-t sm:border border-[#303730] rounded-t-2xl sm:rounded-xl p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-4 h-4 text-[#B8F36B]" />
+                <h2 id="add-device-title" className="text-sm font-semibold">
+                  Connect Another Device
+                </h2>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddDeviceModalOpen(false);
+                    setScannerOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddDeviceModalOpen(false)}
+                  aria-label="Close add device dialog"
+                  className="min-w-[34px] min-h-[34px] flex items-center justify-center p-1.5 rounded-md border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#9AA297] leading-relaxed">
+              Your current connections stay active. Pair another phone or laptop with this QR code
+              or enter its 8-character code below.
+            </p>
+
+            {qrSourceSession?.pairingCode ? (
+              <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-lg bg-[#202520] border border-[#303730]">
+                {qrUrl && (
+                  <div className="p-2 bg-[#F4F6F0] rounded-lg shrink-0">
+                    <QRCodeSVG value={qrUrl} size={108} />
+                  </div>
+                )}
+                <div className="space-y-2 min-w-0 flex-1 w-full">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] text-[#9AA297]">Scan or enter code</p>
+                    {ttlRemainingSec !== null && (
+                      <span className="text-[11px] font-mono text-[#9AA297] tabular-nums">
+                        {formatCountdown(ttlRemainingSec)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      data-testid="add-device-pairing-code"
+                      className="text-lg font-mono font-semibold tracking-widest text-[#B8F36B]"
+                    >
+                      {qrSourceSession.pairingCode}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Copy pairing code"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(qrSourceSession.pairingCode ?? "");
+                        setCopiedCode(true);
+                        setTimeout(() => setCopiedCode(false), 1500);
+                      }}
+                      className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0]"
+                    >
+                      {copiedCode ? (
+                        <Check className="w-3.5 h-3.5 text-[#75D69A]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    {qrUrl && (
+                      <button
+                        type="button"
+                        aria-label="Copy invite link"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(qrUrl);
+                          setCopiedLink(true);
+                          setTimeout(() => setCopiedLink(false), 1500);
+                        }}
+                        className="p-1.5 rounded-md border border-[#303730] bg-[#191D19] text-[#9AA297] hover:text-[#F4F6F0]"
+                      >
+                        {copiedLink ? (
+                          <Check className="w-3.5 h-3.5 text-[#75D69A]" />
+                        ) : (
+                          <Link2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      currentDevice &&
+                      void apiClient
+                        .createSession({ deviceId: currentDevice.id, pairingMethod: "qr" })
+                        .then(setQrInviteSession)
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] text-[#9AA297] hover:text-[#F4F6F0] underline"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>New QR code</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-lg bg-[#202520] border border-[#303730] text-xs text-[#9AA297] flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B8F36B]" />
+                <span>Generating QR invite...</span>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleJoinSubmit(e)} className="flex gap-2">
+              <input
+                type="text"
+                value={codeInput}
+                onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+                placeholder="Enter 8-char code (e.g. 9X4K2M7P)"
+                aria-label="8-character pairing code"
+                className="flex-1 min-w-0 rounded-md bg-[#101210] border border-[#303730] px-3 py-2.5 sm:py-2 text-base sm:text-xs font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-[#9AA297] focus:outline-none focus:border-[#B8F36B] transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={busy || !codeInput.trim()}
+                className="px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] disabled:opacity-50 transition-colors shrink-0"
+              >
+                {busy ? "Joining..." : "Join"}
+              </button>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Receiver Pairing Approval Modal */}

@@ -241,4 +241,99 @@ test.describe("DropLink Simple Direct Sharing", () => {
     await desktopCtx.close();
     await mobileCtx.close();
   });
+
+  test("connects to multiple devices simultaneously and broadcasts files and messages to all of them", async ({
+    browser,
+  }) => {
+    const aliceCtx = await browser.newContext();
+    const bobCtx = await browser.newContext();
+    const charlieCtx = await browser.newContext();
+    const alicePage = await aliceCtx.newPage();
+    const bobPage = await bobCtx.newPage();
+    const charliePage = await charlieCtx.newPage();
+
+    await alicePage.goto("/");
+    await expect(alicePage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+    await bobPage.goto("/");
+    await expect(bobPage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+    await charliePage.goto("/");
+    await expect(charliePage.getByText("ONLINE").first()).toBeVisible({ timeout: 10_000 });
+
+    // Rename Bob & Charlie so Alice can target each clearly
+    await bobPage.getByRole("button", { name: "Rename" }).click();
+    await bobPage.getByLabel("Device name").fill("Bob Phone");
+    await bobPage.getByRole("button", { name: "Save" }).click();
+
+    await charliePage.getByRole("button", { name: "Rename" }).click();
+    await charliePage.getByLabel("Device name").fill("Charlie Tablet");
+    await charliePage.getByRole("button", { name: "Save" }).click();
+
+    // 1. Alice connects to Bob Phone first
+    await expect(alicePage.getByRole("button", { name: /Bob Phone/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await alicePage.getByRole("button", { name: /Bob Phone/i }).click();
+    await expect(bobPage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // 2. While STILL connected to Bob Phone, Alice connects to Charlie Tablet too
+    await expect(alicePage.getByRole("button", { name: /Charlie Tablet/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await alicePage.getByRole("button", { name: /Charlie Tablet/i }).click();
+    await expect(
+      charliePage.getByText(/Direct peer-to-peer WebRTC DataChannel active/i)
+    ).toBeVisible({ timeout: 15_000 });
+
+    // Alice now sees both peers connected simultaneously
+    await expect(alicePage.getByText("Connected (2)")).toBeVisible({ timeout: 10_000 });
+
+    // Both Bob and Charlie enable Auto-accept
+    await bobPage.getByRole("button", { name: /Auto-accept/i }).click();
+    await charliePage.getByRole("button", { name: /Auto-accept/i }).click();
+
+    // 3. Alice switches to "All (2) Devices" and sends a file + message to BOTH simultaneously
+    await alicePage.getByRole("button", { name: /All \(2\) Devices/i }).click();
+
+    await alicePage.locator("input[type='file']").first().setInputFiles({
+      name: "broadcast.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("shared-with-bob-and-charlie"),
+    });
+
+    await expect(bobPage.getByText("broadcast.txt")).toBeVisible({ timeout: 15_000 });
+    await expect(bobPage.getByText("SHA-256 matched")).toBeVisible();
+    await expect(charliePage.getByText("broadcast.txt")).toBeVisible({ timeout: 15_000 });
+    await expect(charliePage.getByText("SHA-256 matched")).toBeVisible();
+
+    await alicePage
+      .getByPlaceholder(/Beam a URL, Wi-Fi password/i)
+      .fill("Hello both devices at once!");
+    await alicePage.getByRole("button", { name: /^Beam$/i }).click();
+    await expect(
+      bobPage.getByLabel("Instant Messages").getByText("Hello both devices at once!")
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      charliePage.getByLabel("Instant Messages").getByText("Hello both devices at once!")
+    ).toBeVisible({ timeout: 10_000 });
+
+    // 4. Alice disconnects ONLY Bob Phone; Charlie Tablet stays connected
+    await alicePage.getByRole("button", { name: "Disconnect Bob Phone" }).click();
+    await expect(alicePage.getByRole("heading", { name: "Charlie Tablet" })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    await alicePage
+      .getByPlaceholder(/Beam a URL, Wi-Fi password/i)
+      .fill("Only for Charlie");
+    await alicePage.getByRole("button", { name: /^Beam$/i }).click();
+    await expect(
+      charliePage.getByLabel("Instant Messages").getByText("Only for Charlie")
+    ).toBeVisible({ timeout: 10_000 });
+
+    await aliceCtx.close();
+    await bobCtx.close();
+    await charlieCtx.close();
+  });
 });

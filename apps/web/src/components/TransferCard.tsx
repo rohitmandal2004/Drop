@@ -47,7 +47,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
           {isActive && (
             <button
               type="button"
-              onClick={() => droplinkRuntime.manager.pauseTransfer(transfer.transferId)}
+              onClick={() => droplinkRuntime.pauseTransfer(transfer.transferId)}
               aria-label="Pause transfer"
               title="Pause"
               className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
@@ -58,7 +58,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
           {isPaused && (
             <button
               type="button"
-              onClick={() => droplinkRuntime.manager.resumeTransfer(transfer.transferId)}
+              onClick={() => droplinkRuntime.resumeTransfer(transfer.transferId)}
               aria-label="Resume transfer"
               title="Resume"
               className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#B8F36B] hover:border-[#B8F36B] transition-colors"
@@ -69,7 +69,7 @@ export function TransferCard({ transfer, onDismiss }: TransferCardProps) {
           {!isTerminal && (
             <button
               type="button"
-              onClick={() => droplinkRuntime.manager.cancelTransfer(transfer.transferId)}
+              onClick={() => droplinkRuntime.cancelTransfer(transfer.transferId)}
               aria-label="Cancel transfer"
               title="Cancel"
               className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-md border border-[#303730] bg-[#191D19] text-[#FF7474] hover:border-[#FF7474] transition-colors"

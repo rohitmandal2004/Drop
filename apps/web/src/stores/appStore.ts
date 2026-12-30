@@ -16,6 +16,15 @@ export interface PairedPeerInfo {
   platform: string;
 }
 
+export interface ConnectedPeerEntry {
+  sessionId: string;
+  session: PairingSession;
+  peer: PairedPeerInfo;
+  transport: TransportMode | null;
+  isRelayFallback: boolean;
+  connectedAt: string;
+}
+
 export interface BeamMessage {
   id: string;
   direction: "sent" | "received";
@@ -23,6 +32,9 @@ export interface BeamMessage {
   sentAt: string;
   isUrl: boolean;
   delivered?: boolean;
+  sessionId?: string;
+  peerDeviceId?: string;
+  peerName?: string;
 }
 
 export interface SessionStats {
@@ -72,7 +84,11 @@ interface AppState {
   devices: DeviceInfo[];
   nearbyDevices: NearbyDevice[];
   activeSession: PairingSession | null;
+  qrInviteSession: PairingSession | null;
   pairedPeer: PairedPeerInfo | null;
+  connectedPeers: ConnectedPeerEntry[];
+  selectedPeerSessionId: string | null;
+  sendToAllPeers: boolean;
   wsConnected: boolean;
   serverWaking: boolean;
   connectionError: string | null;
@@ -101,7 +117,19 @@ interface AppState {
   setDevices: (devices: DeviceInfo[]) => void;
   setNearbyDevices: (devices: NearbyDevice[]) => void;
   setActiveSession: (session: PairingSession | null) => void;
+  setQrInviteSession: (session: PairingSession | null) => void;
   setPairedPeer: (peer: PairedPeerInfo | null) => void;
+  upsertConnectedPeer: (entry: ConnectedPeerEntry, select?: boolean) => void;
+  updatePeerTransport: (
+    sessionId: string,
+    transport: TransportMode | null,
+    isRelayFallback: boolean
+  ) => void;
+  updatePeerName: (deviceId: string, name: string) => void;
+  selectConnectedPeer: (sessionId: string | null) => void;
+  setSendToAllPeers: (enabled: boolean) => void;
+  removeConnectedPeer: (sessionId: string) => void;
+  clearConnectedPeers: () => void;
   setWsConnected: (connected: boolean) => void;
   setServerWaking: (waking: boolean) => void;
   setConnectionError: (error: string | null) => void;
@@ -174,7 +202,11 @@ export const useAppStore = create<AppState>((set) => ({
   devices: [],
   nearbyDevices: [],
   activeSession: null,
+  qrInviteSession: null,
   pairedPeer: null,
+  connectedPeers: [],
+  selectedPeerSessionId: null,
+  sendToAllPeers: false,
   wsConnected: false,
   serverWaking: false,
   connectionError: null,
@@ -214,8 +246,125 @@ export const useAppStore = create<AppState>((set) => ({
   setCurrentDevice: (currentDevice) => set({ currentDevice }),
   setDevices: (devices) => set({ devices }),
   setNearbyDevices: (nearbyDevices) => set({ nearbyDevices }),
-  setActiveSession: (activeSession) => set({ activeSession }),
+  setActiveSession: (activeSession) =>
+    set((state) => ({
+      activeSession,
+      ...(activeSession?.status === "open" ? { qrInviteSession: activeSession } : {}),
+      ...(activeSession === null && state.connectedPeers.length === 0
+        ? { qrInviteSession: null }
+        : {}),
+    })),
+  setQrInviteSession: (qrInviteSession) =>
+    set((state) => ({
+      qrInviteSession,
+      // When unpaired, also mirror open QR invite into activeSession for legacy selectors
+      ...(state.connectedPeers.length === 0 ? { activeSession: qrInviteSession } : {}),
+    })),
   setPairedPeer: (pairedPeer) => set({ pairedPeer }),
+  upsertConnectedPeer: (entry, select = false) =>
+    set((state) => {
+      // Deduplicate by sessionId OR remote peer deviceId (replace older session with same peer)
+      const filtered = state.connectedPeers.filter(
+        (p) => p.sessionId !== entry.sessionId && p.peer.deviceId !== entry.peer.deviceId
+      );
+      const existing = state.connectedPeers.find(
+        (p) => p.sessionId === entry.sessionId || p.peer.deviceId === entry.peer.deviceId
+      );
+      const merged: ConnectedPeerEntry = existing
+        ? {
+            ...existing,
+            ...entry,
+            transport: entry.transport ?? existing.transport,
+            isRelayFallback: entry.isRelayFallback,
+          }
+        : entry;
+      const nextPeers = [...filtered, merged];
+      const nextSelectedId =
+        select || !state.selectedPeerSessionId || !nextPeers.some((p) => p.sessionId === state.selectedPeerSessionId)
+          ? merged.sessionId
+          : state.selectedPeerSessionId;
+      const selected = nextPeers.find((p) => p.sessionId === nextSelectedId) ?? merged;
+      return {
+        connectedPeers: nextPeers,
+        selectedPeerSessionId: selected.sessionId,
+        activeSession: selected.session,
+        pairedPeer: selected.peer,
+        connectionTransport: selected.transport,
+        isRelayFallback: selected.isRelayFallback,
+      };
+    }),
+  updatePeerTransport: (sessionId, transport, isRelayFallback) =>
+    set((state) => {
+      const nextPeers = state.connectedPeers.map((p) =>
+        p.sessionId === sessionId ? { ...p, transport, isRelayFallback } : p
+      );
+      const selected = nextPeers.find((p) => p.sessionId === state.selectedPeerSessionId) ?? nextPeers[0];
+      return {
+        connectedPeers: nextPeers,
+        ...(selected && selected.sessionId === sessionId
+          ? { connectionTransport: transport, isRelayFallback }
+          : {}),
+      };
+    }),
+  updatePeerName: (deviceId, name) =>
+    set((state) => {
+      const nextPeers = state.connectedPeers.map((p) =>
+        p.peer.deviceId === deviceId ? { ...p, peer: { ...p.peer, name } } : p
+      );
+      const selected = nextPeers.find((p) => p.sessionId === state.selectedPeerSessionId) ?? nextPeers[0];
+      return {
+        connectedPeers: nextPeers,
+        ...(selected ? { pairedPeer: selected.peer } : {}),
+      };
+    }),
+  selectConnectedPeer: (sessionId) =>
+    set((state) => {
+      const found = state.connectedPeers.find((p) => p.sessionId === sessionId) ?? state.connectedPeers[0] ?? null;
+      if (!found) {
+        return {
+          selectedPeerSessionId: null,
+          activeSession: state.qrInviteSession,
+          pairedPeer: null,
+          connectionTransport: null,
+          isRelayFallback: false,
+        };
+      }
+      return {
+        selectedPeerSessionId: found.sessionId,
+        activeSession: found.session,
+        pairedPeer: found.peer,
+        connectionTransport: found.transport,
+        isRelayFallback: found.isRelayFallback,
+      };
+    }),
+  setSendToAllPeers: (sendToAllPeers) => set({ sendToAllPeers }),
+  removeConnectedPeer: (sessionId) =>
+    set((state) => {
+      const nextPeers = state.connectedPeers.filter((p) => p.sessionId !== sessionId);
+      const nextSelected =
+        nextPeers.find((p) => p.sessionId === state.selectedPeerSessionId) ??
+        nextPeers[0] ??
+        null;
+      return {
+        connectedPeers: nextPeers,
+        selectedPeerSessionId: nextSelected?.sessionId ?? null,
+        sendToAllPeers: nextPeers.length > 1 ? state.sendToAllPeers : false,
+        activeSession: nextSelected ? nextSelected.session : state.qrInviteSession,
+        pairedPeer: nextSelected?.peer ?? null,
+        connectionTransport: nextSelected?.transport ?? null,
+        isRelayFallback: nextSelected?.isRelayFallback ?? false,
+      };
+    }),
+  clearConnectedPeers: () =>
+    set((state) => ({
+      connectedPeers: [],
+      selectedPeerSessionId: null,
+      sendToAllPeers: false,
+      activeSession: state.qrInviteSession,
+      pairedPeer: null,
+      connectionTransport: null,
+      isRelayFallback: false,
+    })),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   setServerWaking: (serverWaking) => set({ serverWaking }),
   setConnectionError: (connectionError) => set({ connectionError }),
@@ -326,7 +475,11 @@ export const useAppStore = create<AppState>((set) => ({
       currentDevice: null,
       devices: [],
       activeSession: null,
+      qrInviteSession: null,
       pairedPeer: null,
+      connectedPeers: [],
+      selectedPeerSessionId: null,
+      sendToAllPeers: false,
       autoAcceptIncoming: false,
       beamMessages: [],
       sessionStats: { filesSent: 0, filesReceived: 0, bytesSent: 0, bytesReceived: 0 },
