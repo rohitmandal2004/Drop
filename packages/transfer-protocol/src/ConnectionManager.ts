@@ -192,6 +192,13 @@ export class ConnectionManager {
   private async handleOffer(offer: { sdp: string; type: RTCSdpType }): Promise<void> {
     this.setState("connecting", null);
     const pc = this.ensurePeerConnection();
+    const polite = this.options.localDeviceId < this.options.remoteDeviceId;
+    if (pc.signalingState !== "stable") {
+      if (!polite) {
+        return;
+      }
+      await pc.setLocalDescription({ type: "rollback" });
+    }
     await pc.setRemoteDescription(offer);
     this.remoteDescriptionSet = true;
     await this.flushCandidates();
@@ -212,6 +219,9 @@ export class ConnectionManager {
 
   private async handleAnswer(answer: { sdp: string; type: RTCSdpType }): Promise<void> {
     const pc = this.ensurePeerConnection();
+    if (pc.signalingState !== "have-local-offer") {
+      return;
+    }
     await pc.setRemoteDescription(answer);
     this.remoteDescriptionSet = true;
     await this.flushCandidates();
@@ -222,7 +232,11 @@ export class ConnectionManager {
       this.pendingCandidates.push(candidate);
       return;
     }
-    await this.peerConnection.addIceCandidate(candidate);
+    try {
+      await this.peerConnection.addIceCandidate(candidate);
+    } catch {
+      // Ignore stale or incompatible ICE candidates
+    }
   }
 
   private async flushCandidates(): Promise<void> {
@@ -230,7 +244,11 @@ export class ConnectionManager {
     while (this.pendingCandidates.length > 0) {
       const cand = this.pendingCandidates.shift();
       if (cand) {
-        await this.peerConnection.addIceCandidate(cand);
+        try {
+          await this.peerConnection.addIceCandidate(cand);
+        } catch {
+          // Ignore stale or incompatible ICE candidates
+        }
       }
     }
   }
@@ -256,7 +274,7 @@ export class ConnectionManager {
 
   private armTimeout(): void {
     if (this.connectTimer) clearTimeout(this.connectTimer);
-    const timeoutMs = this.options.connectionTimeoutMs ?? 15_000;
+    const timeoutMs = this.options.connectionTimeoutMs ?? 8_000;
     this.connectTimer = setTimeout(() => {
       if (this.state === "connecting" || this.state === "idle") {
         this.setState("fallback_recommended", null);

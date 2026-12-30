@@ -261,3 +261,47 @@ def test_ipv6_same_prefix_and_dual_stack_room_hint_and_live_rename(client: TestC
             for d in renamed_for_laptop["payload"]["devices"]
         )
 
+
+def test_paired_websocket_relays_large_transfer_control_chunks(client: TestClient) -> None:
+    t1 = make_jwt("relay-alice")
+    t2 = make_jwt("relay-bob")
+    d1 = client.post(
+        "/api/v1/devices/register",
+        headers={"Authorization": f"Bearer {t1}"},
+        json={"name": "Alice Relay", "platform": "windows", "device_fingerprint": "fp-relay-alice-1234"},
+    ).json()["id"]
+    d2 = client.post(
+        "/api/v1/devices/register",
+        headers={"Authorization": f"Bearer {t2}"},
+        json={"name": "Bob Relay", "platform": "android", "device_fingerprint": "fp-relay-bob-123456"},
+    ).json()["id"]
+
+    sess = client.post(
+        "/api/v1/sessions/invite",
+        headers={"Authorization": f"Bearer {t1}"},
+        json={"device_id": d1, "target_device_id": d2},
+    ).json()
+    assert sess["status"] == "paired"
+
+    large_b64 = "A" * 120_000
+    with (
+        client.websocket_connect(f"/ws/signaling?token={t1}&device_id={d1}") as ws1,
+        client.websocket_connect(f"/ws/signaling?token={t2}&device_id={d2}") as ws2,
+    ):
+        ws1.receive_json()
+        ws2.receive_json()
+        ws1.receive_json()
+
+        ws1.send_json(
+            {
+                "type": "transfer_control",
+                "sessionId": sess["id"],
+                "targetDeviceId": d2,
+                "payload": {"relayKind": "bin", "b64": large_b64},
+            }
+        )
+        relayed = ws2.receive_json()
+        assert relayed["type"] == "transfer_control"
+        assert relayed["payload"]["relayKind"] == "bin"
+        assert len(relayed["payload"]["b64"]) == 120_000
+

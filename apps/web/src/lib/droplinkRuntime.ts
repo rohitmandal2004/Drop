@@ -2,7 +2,6 @@ import { ApiError, DropLinkApiClient } from "@droplink/api-client";
 import type { IceServerConfig, NearbyDevice, TransportMode } from "@droplink/shared-types";
 import {
   CHUNK_SUBHEADER_BYTES,
-  CloudTransport,
   ConnectionManager,
   decodeFrame,
   FRAME_HEADER_BYTES,
@@ -22,6 +21,7 @@ import {
   setSavedDeviceName,
 } from "./deviceIdentity";
 import { discoverPublicIpv4Hint } from "./networkHint";
+import { RelayDataChannel } from "./relayDataChannel";
 import { playBeamChime, playConnectedChime, playReceiveChime } from "./soundEffects";
 
 interface SidebandBeamPayload {
@@ -61,7 +61,7 @@ export const apiClient = new DropLinkApiClient({
 });
 
 function createDataChannelMux(
-  realChannel: RTCDataChannel,
+  realChannel: DataChannelLike,
   getActiveSenderTransferIds: () => Set<string>,
   onSidebandText: (rawText: string) => void
 ): { senderChannel: DataChannelLike; receiverChannel: DataChannelLike } {
@@ -187,21 +187,22 @@ class DropLinkRuntime {
   private connection: ConnectionManager | null = null;
   private dataChannel: RTCDataChannel | null = null;
   private senderChannel: DataChannelLike | null = null;
+  private relayChannel: RelayDataChannel | null = null;
+  private relaySenderChannel: DataChannelLike | null = null;
+  private rtcOpenPromise: Promise<void> | null = null;
   private activeSenderTransferIds = new Set<string>();
   private transferManager: TransferManager | null = null;
+  private relayTransferManager: TransferManager | null = null;
   private intentionalDisconnect = false;
-  private cloudTransport = new CloudTransport({
-    initiateMultipartUpload: (params) =>
-      apiClient.initiateMultipartUpload({
-        ...params,
-        ...(useAppStore.getState().currentDevice?.id
-          ? { senderDeviceId: useAppStore.getState().currentDevice!.id }
-          : {}),
-      }),
-    completeMultipartUpload: (params) => apiClient.completeMultipartUpload(params),
-    getPresignedDownloadUrl: (id) => apiClient.getPresignedDownloadUrl(id),
-  });
-  private iceServers: IceServerConfig[] = [{ urls: ["stun:stun.l.google.com:19302"] }];
+  private iceServers: IceServerConfig[] = [
+    {
+      urls: [
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+        "stun:stun.cloudflare.com:3478",
+      ],
+    },
+  ];
   private preferredSaveHandle: FileSystemDirectoryHandle | null = null;
   private bootstrapInFlight: Promise<void> | null = null;
 
@@ -226,6 +227,19 @@ class DropLinkRuntime {
       });
     }
     return this.transferManager;
+  }
+
+  private get relayManager(): TransferManager {
+    if (!this.relayTransferManager) {
+      this.relayTransferManager = new TransferManager({
+        chunkSize: 64 * 1024,
+        maxInFlight: 4,
+      });
+      this.relayTransferManager.subscribe((snapshot) => {
+        useAppStore.getState().upsertTransferSnapshot(snapshot);
+      });
+    }
+    return this.relayTransferManager;
   }
 
   async setPreferredSaveDirectory(): Promise<string | null> {
@@ -422,6 +436,7 @@ class DropLinkRuntime {
       });
 
       if (peerId) {
+        this.ensureRelayChannel(env.sessionId, peerId);
         if (wasPendingApproval) {
           void this.openPeerConnection(env.sessionId, peerId, true).catch(() => {});
         } else if (!this.connection || this.connection.sessionId !== env.sessionId) {
@@ -526,6 +541,7 @@ class DropLinkRuntime {
       platform: session.peerPlatform ?? target?.platform ?? "web",
     });
     if (session.status === "paired") {
+      this.ensureRelayChannel(session.id, targetDeviceId);
       store.setStatusBanner({
         kind: "info",
         message: `Connecting directly to ${peerName}...`,
@@ -573,6 +589,7 @@ class DropLinkRuntime {
         platform: joined.peerPlatform ?? nearby?.platform ?? "web",
       });
       if (joined.status === "paired") {
+        this.ensureRelayChannel(joined.id, joined.creatorDeviceId);
         store.setStatusBanner({
           kind: "info",
           message: `Connecting directly to ${peerName}...`,
@@ -594,12 +611,17 @@ class DropLinkRuntime {
     this.connection = null;
     this.dataChannel = null;
     this.senderChannel = null;
+    this.relayChannel?.close();
+    this.relayChannel = null;
+    this.relaySenderChannel = null;
+    this.rtcOpenPromise = null;
     this.activeSenderTransferIds.clear();
     const store = useAppStore.getState();
     store.setActiveSession(null);
     store.setPairedPeer(null);
     store.setAutoAcceptIncoming(false);
     store.setConnectionTransport(null);
+    store.setRelayFallback(false);
     store.setStatusBanner({
       kind: "info",
       message: "Disconnected from peer. Ready to pair again.",
@@ -609,9 +631,26 @@ class DropLinkRuntime {
     }, 100);
   }
 
+  private ensureRelayChannel(sessionId: string, remoteDeviceId: string): void {
+    if (!this.signaling) return;
+    if (
+      this.relayChannel &&
+      this.relayChannel.sessionId === sessionId &&
+      this.relayChannel.remoteDeviceId === remoteDeviceId &&
+      this.relayChannel.readyState !== "closed"
+    ) {
+      return;
+    }
+    this.relayChannel?.close();
+    const relay = new RelayDataChannel(this.signaling, sessionId, remoteDeviceId);
+    this.relayChannel = relay;
+    this.relaySenderChannel = this.attachMuxChannel(relay, "turn", this.relayManager, false);
+  }
+
   prepareReceiverConnection(sessionId: string, remoteDeviceId: string): void {
     const localDevice = useAppStore.getState().currentDevice;
     if (!localDevice || !this.signaling) return;
+    this.ensureRelayChannel(sessionId, remoteDeviceId);
     if (this.connection) {
       this.intentionalDisconnect = true;
       this.connection.close();
@@ -623,12 +662,14 @@ class DropLinkRuntime {
       remoteDeviceId,
       signaling: this.signaling,
       iceServers: this.iceServers,
+      connectionTimeoutMs: 8_000,
       onDataChannel: (channel) => {
         this.attachDataChannel(channel, "p2p");
       },
       onStateChange: (connState, mode) => {
         if (mode) {
           useAppStore.getState().setConnectionTransport(mode);
+          useAppStore.getState().setRelayFallback(false);
         }
         if (connState === "connected_p2p" || connState === "connected_turn") {
           useAppStore.getState().setStatusBanner({
@@ -640,6 +681,15 @@ class DropLinkRuntime {
           });
           if (useAppStore.getState().soundEnabled) {
             playConnectedChime();
+          }
+        } else if (connState === "fallback_recommended" || connState === "failed") {
+          if (!this.dataChannel || this.dataChannel.readyState !== "open") {
+            useAppStore.getState().setConnectionTransport("turn");
+            useAppStore.getState().setRelayFallback(true);
+            useAppStore.getState().setStatusBanner({
+              kind: "success",
+              message: "Direct encrypted relay active. Ready to share files and folders.",
+            });
           }
         }
       },
@@ -655,16 +705,22 @@ class DropLinkRuntime {
     if (!localDevice || !this.signaling) {
       throw new Error("Signaling is not connected");
     }
+    this.ensureRelayChannel(sessionId, remoteDeviceId);
+
+    if (this.rtcOpenPromise && this.connection?.sessionId === sessionId) {
+      return this.rtcOpenPromise;
+    }
+
     if (this.connection) {
       this.intentionalDisconnect = true;
       this.connection.close();
       this.intentionalDisconnect = false;
     }
 
-    await new Promise<void>((resolve, reject) => {
+    const promise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         reject(new Error("WebRTC connection timed out"));
-      }, 16_000);
+      }, 9_000);
 
       this.connection = new ConnectionManager({
         sessionId,
@@ -672,6 +728,7 @@ class DropLinkRuntime {
         remoteDeviceId,
         signaling: this.signaling!,
         iceServers: this.iceServers,
+        connectionTimeoutMs: 8_000,
         onDataChannel: (channel) => {
           this.attachDataChannel(channel, "p2p");
           if (channel.readyState === "open") {
@@ -687,7 +744,10 @@ class DropLinkRuntime {
           }
         },
         onStateChange: (connState, mode) => {
-          if (mode) useAppStore.getState().setConnectionTransport(mode);
+          if (mode) {
+            useAppStore.getState().setConnectionTransport(mode);
+            useAppStore.getState().setRelayFallback(false);
+          }
           if (connState === "connected_p2p" || connState === "connected_turn") {
             useAppStore.getState().setStatusBanner({
               kind: "success",
@@ -701,6 +761,14 @@ class DropLinkRuntime {
             }
           } else if (connState === "fallback_recommended" || connState === "failed") {
             clearTimeout(timer);
+            if (!this.dataChannel || this.dataChannel.readyState !== "open") {
+              useAppStore.getState().setConnectionTransport("turn");
+              useAppStore.getState().setRelayFallback(true);
+              useAppStore.getState().setStatusBanner({
+                kind: "success",
+                message: "Direct encrypted relay active. Ready to share files and folders.",
+              });
+            }
             reject(new Error("Direct WebRTC P2P unavailable"));
           }
         },
@@ -712,7 +780,14 @@ class DropLinkRuntime {
           reject(err);
         });
       }
+    }).finally(() => {
+      if (this.rtcOpenPromise === promise) {
+        this.rtcOpenPromise = null;
+      }
     });
+
+    this.rtcOpenPromise = promise;
+    return promise;
   }
 
   private attachDataChannel(
@@ -720,6 +795,32 @@ class DropLinkRuntime {
     mode: Extract<TransportMode, "p2p" | "turn">
   ): void {
     this.dataChannel = channel;
+    this.senderChannel = this.attachMuxChannel(channel, mode, this.manager, true);
+
+    channel.onclose = () => {
+      if (this.dataChannel !== channel) return;
+      this.dataChannel = null;
+      this.senderChannel = null;
+      if (!this.intentionalDisconnect) {
+        const store = useAppStore.getState();
+        if (store.activeSession?.status === "paired" && this.relayChannel?.readyState === "open") {
+          store.setConnectionTransport("turn");
+          store.setRelayFallback(true);
+          store.setStatusBanner({
+            kind: "info",
+            message: "Direct WebRTC closed; switched to direct peer relay.",
+          });
+        }
+      }
+    };
+  }
+
+  private attachMuxChannel(
+    channel: DataChannelLike,
+    mode: Extract<TransportMode, "p2p" | "turn">,
+    mgr: TransferManager,
+    _isPrimaryRtc: boolean
+  ): DataChannelLike {
     const { senderChannel, receiverChannel } = createDataChannelMux(
       channel,
       () => this.activeSenderTransferIds,
@@ -751,33 +852,12 @@ class DropLinkRuntime {
         }
       }
     );
-    this.senderChannel = senderChannel;
-
-    channel.onclose = () => {
-      if (this.dataChannel !== channel) return;
-      this.dataChannel = null;
-      this.senderChannel = null;
-      this.activeSenderTransferIds.clear();
-      if (!this.intentionalDisconnect) {
-        const store = useAppStore.getState();
-        if (store.activeSession?.status === "paired") {
-          store.setActiveSession(null);
-          store.setPairedPeer(null);
-          store.setAutoAcceptIncoming(false);
-          store.setConnectionTransport(null);
-          store.setStatusBanner({
-            kind: "info",
-            message: "Peer disconnected. Ready to pair with another device.",
-          });
-        }
-      }
-    };
 
     const chunksByFile = new Map<string, Array<{ offset: number; data: Uint8Array }>>();
     const writableByFile = new Map<string, FileSystemWritableFileStream>();
     const mimeByFile = new Map<string, string>();
 
-    this.manager.attachP2PReceiver({
+    mgr.attachP2PReceiver({
       channel: receiverChannel,
       transportMode: mode,
       onApproveTransfer: async (transferId, totalFiles, totalBytes) => {
@@ -868,6 +948,8 @@ class DropLinkRuntime {
         };
       },
     });
+
+    return senderChannel;
   }
 
   async sendBeamText(rawText: string): Promise<void> {
@@ -880,15 +962,9 @@ class DropLinkRuntime {
       throw new Error("Connect to a device first to beam text or links.");
     }
 
-    if (!this.dataChannel || this.dataChannel.readyState !== "open") {
-      const targetId =
-        session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
-      await this.openPeerConnection(session.id, targetId, true);
-    }
-
-    if (!this.dataChannel || this.dataChannel.readyState !== "open") {
-      throw new Error("Direct peer connection is not open yet.");
-    }
+    const targetId =
+      session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
+    this.ensureRelayChannel(session.id, targetId);
 
     const payload: SidebandBeamPayload = {
       kind: "beam_text",
@@ -896,7 +972,15 @@ class DropLinkRuntime {
       text,
       sentAt: new Date().toISOString(),
     };
-    this.dataChannel.send(JSON.stringify(payload));
+
+    if (this.dataChannel && this.dataChannel.readyState === "open") {
+      this.dataChannel.send(JSON.stringify(payload));
+    } else if (this.relayChannel && this.relayChannel.readyState === "open") {
+      this.relayChannel.sendText(JSON.stringify(payload));
+    } else {
+      throw new Error("Connection is not ready yet.");
+    }
+
     useAppStore.getState().addBeamMessage({
       id: payload.id,
       direction: "sent",
@@ -908,7 +992,7 @@ class DropLinkRuntime {
 
   async sendFilesToSession(
     files: File[],
-    options?: { forceCloud?: boolean; encryptE2ee?: boolean }
+    _options?: { forceCloud?: boolean; encryptE2ee?: boolean }
   ): Promise<void> {
     const state = useAppStore.getState();
     const device = state.currentDevice;
@@ -916,6 +1000,17 @@ class DropLinkRuntime {
     if (!device) {
       throw new Error("Local device is not registered");
     }
+    if (!session || session.status !== "paired") {
+      throw new Error("Connect to a device first before sending files.");
+    }
+
+    const targetId =
+      session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
+    if (!targetId) {
+      throw new Error("Peer device is not available.");
+    }
+
+    this.ensureRelayChannel(session.id, targetId);
 
     const sources: ChunkSource[] = files.map((file) => ({
       fileId: crypto.randomUUID(),
@@ -928,121 +1023,51 @@ class DropLinkRuntime {
       },
     }));
 
-    const canUseP2P =
-      !options?.forceCloud &&
-      this.dataChannel &&
-      this.senderChannel &&
-      this.dataChannel.readyState === "open" &&
-      session?.peerDeviceId;
-
-    if (canUseP2P && session) {
-      const targetId =
-        session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
-      const transferId = crypto.randomUUID();
-      this.activeSenderTransferIds.add(transferId);
-      const totalSentBytes = files.reduce((sum, f) => sum + f.size, 0);
-      try {
-        await this.manager.startP2PSend({
-          transferId,
-          sessionId: session.id,
-          senderDeviceId: device.id,
-          receiverDeviceId: targetId,
-          channel: this.senderChannel!,
-          files: sources,
-          transportMode: state.connectionTransport === "turn" ? "turn" : "p2p",
-        });
-        useAppStore.getState().recordSentStats(files.length, totalSentBytes);
-      } finally {
-        this.activeSenderTransferIds.delete(transferId);
-      }
-      return;
-    }
-
-    // Attempt P2P connection first if paired session exists and not forcing cloud
-    if (!options?.forceCloud && session && session.status === "paired") {
-      const targetId =
-        session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
-      try {
-        await this.openPeerConnection(session.id, targetId, true);
-        if (this.dataChannel && this.senderChannel && this.dataChannel.readyState === "open") {
-          const transferId = crypto.randomUUID();
-          this.activeSenderTransferIds.add(transferId);
-          const totalSentBytes = files.reduce((sum, f) => sum + f.size, 0);
-          try {
-            await this.manager.startP2PSend({
-              transferId,
-              sessionId: session.id,
-              senderDeviceId: device.id,
-              receiverDeviceId: targetId,
-              channel: this.senderChannel,
-              files: sources,
-              transportMode:
-                useAppStore.getState().connectionTransport === "turn" ? "turn" : "p2p",
-            });
-            useAppStore.getState().recordSentStats(files.length, totalSentBytes);
-          } finally {
-            this.activeSenderTransferIds.delete(transferId);
-          }
-          return;
-        }
-      } catch {
-        // Fall through to explicit user-consented cloud fallback prompt
+    // Wait briefly if WebRTC handshake is currently in-flight
+    if ((!this.dataChannel || this.dataChannel.readyState !== "open") && this.rtcOpenPromise) {
+      await this.rtcOpenPromise.catch(() => {});
+    } else if (!this.dataChannel || this.dataChannel.readyState !== "open") {
+      if (!this.connection) {
+        await this.openPeerConnection(session.id, targetId, true).catch(() => {});
       }
     }
 
-    // Never silently upload to the cloud without user consent
-    const consent = await new Promise<{ approved: boolean; encryptE2ee: boolean }>((resolve) => {
-      useAppStore.getState().setPendingCloudConsent({
-        transferId: crypto.randomUUID(),
-        files,
-        reason: options?.forceCloud
-          ? "Cloud transfer requested"
-          : "Direct P2P / TURN connection is unavailable.",
-        resolve,
-      });
-    });
+    const useRtc =
+      this.dataChannel && this.senderChannel && this.dataChannel.readyState === "open";
+    const activeChannel = useRtc ? this.senderChannel : this.relaySenderChannel;
+    const activeMgr = useRtc ? this.manager : this.relayManager;
+    const mode: Extract<TransportMode, "p2p" | "turn"> = useRtc
+      ? useAppStore.getState().connectionTransport === "turn"
+        ? "turn"
+        : "p2p"
+      : "turn";
 
-    if (!consent.approved) {
-      useAppStore.getState().setStatusBanner({
-        kind: "info",
-        message: "Cloud upload cancelled by user.",
-      });
-      return;
+    if (!activeChannel || activeChannel.readyState !== "open") {
+      throw new Error("Signaling connection is offline. Reconnect and try again.");
     }
 
-    for (const src of sources) {
-      const result = await this.cloudTransport.uploadFile({
-        source: src,
-        ...(session?.id !== undefined ? { sessionId: session.id } : {}),
-        consentGranted: true,
-        encryptClientSide: consent.encryptE2ee,
-        onPartProgress: (uploadedBytes, totalBytes) => {
-          useAppStore.getState().upsertTransferSnapshot({
-            transferId: src.fileId,
-            status: uploadedBytes >= totalBytes ? "completed" : "active",
-            transportMode: "cloud",
-            direction: "send",
-            currentFileId: src.fileId,
-            currentFileName: src.name,
-            totalFiles: 1,
-            completedFiles: uploadedBytes >= totalBytes ? 1 : 0,
-            totalBytes,
-            bytesTransferred: uploadedBytes,
-            progressPercent: totalBytes > 0 ? (uploadedBytes / totalBytes) * 100 : 100,
-            speedBytesPerSec: 0,
-            etaSeconds: null,
-          });
-        },
-      });
-      useAppStore.getState().setStatusBanner({
-        kind: "success",
-        message: result.e2eeKeyBase64Url
-          ? `Encrypted cloud upload ready (transfer ${result.transferId}). Key stays in fragment #k=.`
-          : `Cloud upload ready (transfer ${result.transferId}).`,
-      });
+    if (!useRtc) {
+      useAppStore.getState().setConnectionTransport("turn");
+      useAppStore.getState().setRelayFallback(true);
     }
-    const history = await apiClient.listTransfers().catch(() => []);
-    useAppStore.getState().setTransferHistory(history);
+
+    const transferId = crypto.randomUUID();
+    this.activeSenderTransferIds.add(transferId);
+    const totalSentBytes = files.reduce((sum, f) => sum + f.size, 0);
+    try {
+      await activeMgr.startP2PSend({
+        transferId,
+        sessionId: session.id,
+        senderDeviceId: device.id,
+        receiverDeviceId: targetId,
+        channel: activeChannel,
+        files: sources,
+        transportMode: mode,
+      });
+      useAppStore.getState().recordSentStats(files.length, totalSentBytes);
+    } finally {
+      this.activeSenderTransferIds.delete(transferId);
+    }
   }
 
   disconnect(): void {
@@ -1051,6 +1076,10 @@ class DropLinkRuntime {
     this.connection = null;
     this.dataChannel = null;
     this.senderChannel = null;
+    this.relayChannel?.close();
+    this.relayChannel = null;
+    this.relaySenderChannel = null;
+    this.rtcOpenPromise = null;
     this.activeSenderTransferIds.clear();
     this.signaling?.disconnect();
     this.signaling = null;

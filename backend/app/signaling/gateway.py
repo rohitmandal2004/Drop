@@ -21,8 +21,9 @@ logger = structlog.get_logger(__name__)
 signaling_router = APIRouter(tags=["signaling"])
 
 INSTANCE_ID = str(uuid.uuid4())
-MAX_WS_MESSAGE_BYTES = 64 * 1024
+MAX_WS_MESSAGE_BYTES = 512 * 1024
 WS_RATE_LIMIT_MAX_MSGS = 120
+WS_RELAY_RATE_LIMIT_MAX_MSGS = 2000
 WS_RATE_LIMIT_WINDOW_SEC = 10.0
 WS_SEND_TIMEOUT_SEC = 5.0
 
@@ -363,6 +364,7 @@ async def signaling_endpoint(
     await _broadcast_nearby(redis_store, initial_members)
 
     msg_timestamps: list[float] = []
+    relay_timestamps: list[float] = []
 
     try:
         while True:
@@ -376,49 +378,71 @@ async def signaling_endpoint(
                             "timestamp": utc_iso(),
                             "payload": {
                                 "code": "FRAME_TOO_LARGE",
-                                "message": "Signaling payload exceeds 64 KiB limit",
+                                "message": "Signaling payload exceeds 512 KiB limit",
                             },
                         }
                     ),
                     timeout=WS_SEND_TIMEOUT_SEC,
                 )
                 continue
-
-            now = time.monotonic()
-            cutoff = now - WS_RATE_LIMIT_WINDOW_SEC
-            msg_timestamps = [ts for ts in msg_timestamps if ts > cutoff]
-            if len(msg_timestamps) >= WS_RATE_LIMIT_MAX_MSGS:
-                await asyncio.wait_for(
-                    websocket.send_json(
-                        {
-                            "type": "error",
-                            "messageId": str(uuid.uuid4()),
-                            "timestamp": utc_iso(),
-                            "payload": {
-                                "code": "RATE_LIMITED",
-                                "message": "Too many signaling messages; slow down",
-                            },
-                        }
-                    ),
-                    timeout=WS_SEND_TIMEOUT_SEC,
-                )
-                continue
-            msg_timestamps.append(now)
 
             try:
                 incoming = json.loads(raw_text)
             except json.JSONDecodeError:
                 continue
 
-            if isinstance(incoming, dict):
-                await _relay_to_peer(
-                    websocket,
-                    device_id,
-                    user.user_id,
-                    rooms,
-                    room_member_info,
-                    incoming,
-                )
+            if not isinstance(incoming, dict):
+                continue
+
+            now = time.monotonic()
+            cutoff = now - WS_RATE_LIMIT_WINDOW_SEC
+            if incoming.get("type") == "transfer_control":
+                relay_timestamps = [ts for ts in relay_timestamps if ts > cutoff]
+                if len(relay_timestamps) >= WS_RELAY_RATE_LIMIT_MAX_MSGS:
+                    await asyncio.wait_for(
+                        websocket.send_json(
+                            {
+                                "type": "error",
+                                "messageId": str(uuid.uuid4()),
+                                "timestamp": utc_iso(),
+                                "payload": {
+                                    "code": "RATE_LIMITED",
+                                    "message": "Transfer relay burst limit exceeded; slow down",
+                                },
+                            }
+                        ),
+                        timeout=WS_SEND_TIMEOUT_SEC,
+                    )
+                    continue
+                relay_timestamps.append(now)
+            else:
+                msg_timestamps = [ts for ts in msg_timestamps if ts > cutoff]
+                if len(msg_timestamps) >= WS_RATE_LIMIT_MAX_MSGS:
+                    await asyncio.wait_for(
+                        websocket.send_json(
+                            {
+                                "type": "error",
+                                "messageId": str(uuid.uuid4()),
+                                "timestamp": utc_iso(),
+                                "payload": {
+                                    "code": "RATE_LIMITED",
+                                    "message": "Too many signaling messages; slow down",
+                                },
+                            }
+                        ),
+                        timeout=WS_SEND_TIMEOUT_SEC,
+                    )
+                    continue
+                msg_timestamps.append(now)
+
+            await _relay_to_peer(
+                websocket,
+                device_id,
+                user.user_id,
+                rooms,
+                room_member_info,
+                incoming,
+            )
     except (WebSocketDisconnect, asyncio.TimeoutError):
         logger.info("ws.disconnected", device_id=device_id)
     finally:

@@ -137,6 +137,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     serverWaking,
     connectionError,
     connectionTransport,
+    isRelayFallback,
     saveDirectoryName,
     autoAcceptIncoming,
     soundEnabled,
@@ -146,14 +147,12 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     receivedFiles,
     pendingPairingPrompt,
     pendingTransferPrompt,
-    pendingCloudConsent,
     statusBanner,
     setActiveSession,
     setAutoAcceptIncoming,
     setSoundEnabled,
     clearBeamMessages,
     setPendingTransferPrompt,
-    setPendingCloudConsent,
     setStatusBanner,
     removeTransferSnapshot,
     clearFinishedTransfers,
@@ -178,7 +177,6 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
-  const [cloudEncryptE2ee, setCloudEncryptE2ee] = useState(true);
   const [ttlRemainingSec, setTtlRemainingSec] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -328,10 +326,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (pendingCloudConsent) {
-        pendingCloudConsent.resolve({ approved: false, encryptE2ee: cloudEncryptE2ee });
-        setPendingCloudConsent(null);
-      } else if (pendingTransferPrompt) {
+      if (pendingTransferPrompt) {
         pendingTransferPrompt.resolve(false);
         setPendingTransferPrompt(null);
       } else if (pendingPairingPrompt) {
@@ -345,11 +340,8 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    pendingCloudConsent,
     pendingTransferPrompt,
     pendingPairingPrompt,
-    cloudEncryptE2ee,
-    setPendingCloudConsent,
     setPendingTransferPrompt,
   ]);
 
@@ -539,7 +531,7 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
 
             {isPaired && (
               <span className="font-mono px-2.5 py-1 rounded-md bg-[#B8F36B]/15 border border-[#B8F36B]/40 text-[#B8F36B] uppercase text-[11px]">
-                {connectionTransport ?? "PAIRED"}
+                {isRelayFallback ? "RELAY" : connectionTransport ?? "PAIRED"}
               </span>
             )}
 
@@ -710,7 +702,9 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                   <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-[#75D69A]/15 text-[#75D69A] border border-[#75D69A]/30">
                     <ShieldCheck className="w-3 h-3" />
                     <span>
-                      {connectionTransport === "turn"
+                      {isRelayFallback
+                        ? "Direct Relay"
+                        : connectionTransport === "turn"
                         ? "TURN Relay"
                         : connectionTransport === "p2p"
                         ? "P2P Direct"
@@ -1415,72 +1409,6 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                 className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
               >
                 Accept &amp; Receive
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Consented Cloud Fallback Modal */}
-      {pendingCloudConsent && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="cloud-consent-title"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-[#202520] border border-[#303730] rounded-xl p-6 space-y-4 shadow-2xl">
-            <h2 id="cloud-consent-title" className="text-base font-semibold">
-              Use Encrypted Cloud Fallback?
-            </h2>
-            <p className="text-xs text-[#9AA297] leading-relaxed">
-              {pendingCloudConsent.reason} DropLink never uploads files to cloud storage without
-              your permission.
-            </p>
-            <div className="p-3 rounded-lg bg-[#191D19] border border-[#303730] text-xs space-y-1">
-              <p className="font-medium text-[#F4F6F0]">
-                {pendingCloudConsent.files.length}{" "}
-                {pendingCloudConsent.files.length === 1 ? "file" : "files"} ·{" "}
-                {formatBytes(pendingCloudConsent.files.reduce((sum, f) => sum + f.size, 0))}
-              </p>
-              <p className="text-[11px] text-[#9AA297] truncate">
-                {pendingCloudConsent.files.map((f) => f.name).join(", ")}
-              </p>
-            </div>
-            <label className="flex items-start gap-2.5 text-xs text-[#F4F6F0] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={cloudEncryptE2ee}
-                onChange={(e) => setCloudEncryptE2ee(e.target.checked)}
-                className="mt-0.5 accent-[#B8F36B]"
-              />
-              <span>
-                Encrypt client-side with AES-256-GCM{" "}
-                <span className="block text-[11px] text-[#9AA297]">
-                  Key stays in your URL fragment and is never sent to the server.
-                </span>
-              </span>
-            </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  pendingCloudConsent.resolve({ approved: false, encryptE2ee: cloudEncryptE2ee });
-                  setPendingCloudConsent(null);
-                }}
-                className="px-4 py-2 rounded-md text-xs border border-[#303730] text-[#9AA297] hover:text-[#F4F6F0] transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  pendingCloudConsent.resolve({ approved: true, encryptE2ee: cloudEncryptE2ee });
-                  setPendingCloudConsent(null);
-                }}
-                className="px-4 py-2 rounded-md text-xs font-semibold bg-[#B8F36B] text-[#101210] hover:bg-[#C7F684] transition-colors"
-              >
-                Upload via Cloud
               </button>
             </div>
           </div>

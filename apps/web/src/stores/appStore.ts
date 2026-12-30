@@ -76,6 +76,7 @@ interface AppState {
   serverWaking: boolean;
   connectionError: string | null;
   connectionTransport: TransportMode | null;
+  isRelayFallback: boolean;
   saveDirectoryName: string | null;
   autoAcceptIncoming: boolean;
   soundEnabled: boolean;
@@ -104,6 +105,7 @@ interface AppState {
   setServerWaking: (waking: boolean) => void;
   setConnectionError: (error: string | null) => void;
   setConnectionTransport: (mode: TransportMode | null) => void;
+  setRelayFallback: (relay: boolean) => void;
   setSaveDirectoryName: (name: string | null) => void;
   setAutoAcceptIncoming: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
@@ -171,6 +173,7 @@ export const useAppStore = create<AppState>((set) => ({
   serverWaking: false,
   connectionError: null,
   connectionTransport: null,
+  isRelayFallback: false,
   saveDirectoryName: null,
   autoAcceptIncoming: false,
   soundEnabled: loadInitialSound(),
@@ -209,6 +212,7 @@ export const useAppStore = create<AppState>((set) => ({
   setServerWaking: (serverWaking) => set({ serverWaking }),
   setConnectionError: (connectionError) => set({ connectionError }),
   setConnectionTransport: (connectionTransport) => set({ connectionTransport }),
+  setRelayFallback: (isRelayFallback) => set({ isRelayFallback }),
   setSaveDirectoryName: (saveDirectoryName) => set({ saveDirectoryName }),
   setAutoAcceptIncoming: (autoAcceptIncoming) => set({ autoAcceptIncoming }),
   setSoundEnabled: (soundEnabled) => {
@@ -309,6 +313,7 @@ export const useAppStore = create<AppState>((set) => ({
       sessionStats: { filesSent: 0, filesReceived: 0, bytesSent: 0, bytesReceived: 0 },
       wsConnected: false,
       connectionTransport: null,
+      isRelayFallback: false,
       pendingPairingPrompt: null,
       pendingTransferPrompt: null,
       pendingCloudConsent: null,
