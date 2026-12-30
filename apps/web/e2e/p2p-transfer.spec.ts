@@ -80,15 +80,25 @@ test.describe("DropLink Simple Direct Sharing", () => {
     await expect(alicePage.getByText("reply.txt")).toBeVisible({ timeout: 15_000 });
     await expect(alicePage.getByText("SHA-256 matched")).toBeVisible();
 
-    // 7b. Instant Text & Link Beam over WebRTC sideband
+    // 7b. Instant Text & Link Beam (bidirectional with delivery ack + zero duplicates)
     await alicePage
       .getByPlaceholder(/Beam a URL, Wi-Fi password/i)
       .fill("https://example.com/droplink-test");
     await alicePage.getByRole("button", { name: /^Beam$/i }).click();
-    await expect(bobPage.getByText("https://example.com/droplink-test")).toBeVisible({
-      timeout: 10_000,
-    });
+    await expect(
+      bobPage.getByLabel("Instant Messages").getByText("https://example.com/droplink-test")
+    ).toHaveCount(1, { timeout: 10_000 });
     await expect(bobPage.getByRole("link", { name: "Open" })).toBeVisible();
+    await expect(alicePage.getByLabel("Delivered")).toBeVisible({ timeout: 10_000 });
+
+    await bobPage
+      .getByPlaceholder(/Beam a URL, Wi-Fi password/i)
+      .fill("Reply from Bob instant message");
+    await bobPage.getByRole("button", { name: /^Beam$/i }).click();
+    await expect(
+      alicePage.getByLabel("Instant Messages").getByText("Reply from Bob instant message")
+    ).toHaveCount(1, { timeout: 10_000 });
+    await expect(bobPage.getByLabel("Delivered")).toBeVisible({ timeout: 10_000 });
 
     // 7c. Auto-accept + File Preview + Download .zip bundle
     await bobPage.getByRole("button", { name: /Auto-accept/i }).click();

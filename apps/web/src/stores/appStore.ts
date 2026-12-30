@@ -22,6 +22,7 @@ export interface BeamMessage {
   text: string;
   sentAt: string;
   isUrl: boolean;
+  delivered?: boolean;
 }
 
 export interface SessionStats {
@@ -110,6 +111,7 @@ interface AppState {
   setAutoAcceptIncoming: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
   addBeamMessage: (msg: BeamMessage) => void;
+  markBeamDelivered: (id: string) => void;
   clearBeamMessages: () => void;
   recordSentStats: (files: number, bytes: number) => void;
   recordReceivedStats: (files: number, bytes: number) => void;
@@ -230,8 +232,19 @@ export const useAppStore = create<AppState>((set) => ({
     set({ soundEnabled });
   },
   addBeamMessage: (msg) =>
+    set((state) => {
+      if (state.beamMessages.some((existing) => existing.id === msg.id)) {
+        return state;
+      }
+      return {
+        beamMessages: [msg, ...state.beamMessages].slice(0, 100),
+      };
+    }),
+  markBeamDelivered: (id) =>
     set((state) => ({
-      beamMessages: [msg, ...state.beamMessages].slice(0, 100),
+      beamMessages: state.beamMessages.map((m) =>
+        m.id === id ? { ...m, delivered: true } : m
+      ),
     })),
   clearBeamMessages: () => set({ beamMessages: [] }),
   recordSentStats: (files, bytes) =>

@@ -31,6 +31,11 @@ interface SidebandBeamPayload {
   sentAt: string;
 }
 
+interface SidebandBeamAckPayload {
+  kind: "beam_ack";
+  id: string;
+}
+
 interface SidebandRenamePayload {
   kind: "peer_rename";
   name: string;
@@ -191,6 +196,7 @@ class DropLinkRuntime {
   private relaySenderChannel: DataChannelLike | null = null;
   private rtcOpenPromise: Promise<void> | null = null;
   private activeSenderTransferIds = new Set<string>();
+  private seenBeamIds = new Set<string>();
   private transferManager: TransferManager | null = null;
   private relayTransferManager: TransferManager | null = null;
   private intentionalDisconnect = false;
@@ -320,6 +326,9 @@ class DropLinkRuntime {
     this.iceServers = iceServers;
 
     if (this.signaling) {
+      this.relayChannel?.close();
+      this.relayChannel = null;
+      this.relaySenderChannel = null;
       this.signaling.disconnect();
     }
 
@@ -477,6 +486,22 @@ class DropLinkRuntime {
       }
     });
 
+    // Global fallback for paired instant messages & acks over signaling WebSocket,
+    // ensuring delivery even if WebRTC DataChannel is stalled or relayChannel was not yet attached.
+    sig.on("transfer_control", (env) => {
+      const payload = env.payload as { relayKind?: string; text?: string } | undefined;
+      if (payload?.relayKind !== "text" || typeof payload.text !== "string") return;
+      const store = useAppStore.getState();
+      const active = store.activeSession;
+      if (!active || active.status !== "paired" || active.id !== env.sessionId) return;
+      this.handleSidebandText(
+        payload.text,
+        env.sessionId && env.fromDeviceId
+          ? { sessionId: env.sessionId, remoteDeviceId: env.fromDeviceId }
+          : undefined
+      );
+    });
+
     await sig.connect();
     this.signaling = sig;
     useAppStore.getState().setWsConnected(true);
@@ -504,9 +529,21 @@ class DropLinkRuntime {
         type: "device_rename",
         payload: { name: trimmed },
       });
+      const peerRename: SidebandRenamePayload = { kind: "peer_rename", name: trimmed };
+      const serializedRename = JSON.stringify(peerRename);
       if (this.dataChannel?.readyState === "open") {
-        const peerRename: SidebandRenamePayload = { kind: "peer_rename", name: trimmed };
-        this.dataChannel.send(JSON.stringify(peerRename));
+        try {
+          this.dataChannel.send(serializedRename);
+        } catch {
+          // ignore stale RTC channel error
+        }
+      }
+      if (this.relayChannel?.readyState === "open") {
+        try {
+          this.relayChannel.sendText(serializedRename);
+        } catch {
+          // ignore relay error
+        }
       }
       state.setStatusBanner({
         kind: "success",
@@ -636,6 +673,7 @@ class DropLinkRuntime {
     this.relaySenderChannel = null;
     this.rtcOpenPromise = null;
     this.activeSenderTransferIds.clear();
+    this.seenBeamIds.clear();
     const store = useAppStore.getState();
     store.setActiveSession(null);
     store.setPairedPeer(null);
@@ -835,6 +873,79 @@ class DropLinkRuntime {
     };
   }
 
+  private handleSidebandText(
+    rawText: string,
+    replyTarget?: { sessionId: string; remoteDeviceId: string }
+  ): void {
+    try {
+      const parsed = JSON.parse(rawText) as Partial<
+        SidebandBeamPayload | SidebandBeamAckPayload | SidebandRenamePayload
+      >;
+      if (parsed.kind === "peer_rename" && typeof parsed.name === "string" && parsed.name.trim()) {
+        const store = useAppStore.getState();
+        if (store.pairedPeer) {
+          store.setPairedPeer({ ...store.pairedPeer, name: parsed.name.trim() });
+        }
+        return;
+      }
+      if (parsed.kind === "beam_ack" && typeof parsed.id === "string" && parsed.id) {
+        useAppStore.getState().markBeamDelivered(parsed.id);
+        return;
+      }
+      if (parsed.kind === "beam_text" && typeof parsed.text === "string" && parsed.text.trim()) {
+        const id = parsed.id ?? crypto.randomUUID();
+        const store = useAppStore.getState();
+        const alreadySeen =
+          this.seenBeamIds.has(id) || store.beamMessages.some((m) => m.id === id);
+
+        if (!alreadySeen) {
+          this.seenBeamIds.add(id);
+          if (this.seenBeamIds.size > 200) {
+            const first = this.seenBeamIds.values().next().value;
+            if (first) this.seenBeamIds.delete(first);
+          }
+          store.addBeamMessage({
+            id,
+            direction: "received",
+            text: parsed.text,
+            sentAt: parsed.sentAt ?? new Date().toISOString(),
+            isUrl: looksLikeUrl(parsed.text),
+          });
+          if (store.soundEnabled) {
+            playBeamChime();
+          }
+        }
+
+        // Confirm receipt back to sender over whichever path(s) are open
+        const ackPayload: SidebandBeamAckPayload = { kind: "beam_ack", id };
+        const serializedAck = JSON.stringify(ackPayload);
+        if (this.dataChannel?.readyState === "open") {
+          try {
+            this.dataChannel.send(serializedAck);
+          } catch {
+            // ignore
+          }
+        }
+        if (this.relayChannel?.readyState === "open") {
+          try {
+            this.relayChannel.sendText(serializedAck);
+          } catch {
+            // ignore
+          }
+        } else if (replyTarget && this.signaling?.isConnected) {
+          this.signaling.send({
+            type: "transfer_control",
+            sessionId: replyTarget.sessionId,
+            targetDeviceId: replyTarget.remoteDeviceId,
+            payload: { relayKind: "text", text: serializedAck },
+          });
+        }
+      }
+    } catch {
+      // ignore malformed sideband frames
+    }
+  }
+
   private attachMuxChannel(
     channel: DataChannelLike,
     mode: Extract<TransportMode, "p2p" | "turn">,
@@ -844,33 +955,7 @@ class DropLinkRuntime {
     const { senderChannel, receiverChannel } = createDataChannelMux(
       channel,
       () => this.activeSenderTransferIds,
-      (rawText) => {
-        try {
-          const parsed = JSON.parse(rawText) as Partial<SidebandBeamPayload | SidebandRenamePayload>;
-          if (parsed.kind === "peer_rename" && typeof parsed.name === "string" && parsed.name.trim()) {
-            const store = useAppStore.getState();
-            if (store.pairedPeer) {
-              store.setPairedPeer({ ...store.pairedPeer, name: parsed.name.trim() });
-            }
-            return;
-          }
-          if (parsed.kind === "beam_text" && typeof parsed.text === "string" && parsed.text.trim()) {
-            const store = useAppStore.getState();
-            store.addBeamMessage({
-              id: parsed.id ?? crypto.randomUUID(),
-              direction: "received",
-              text: parsed.text,
-              sentAt: parsed.sentAt ?? new Date().toISOString(),
-              isUrl: looksLikeUrl(parsed.text),
-            });
-            if (store.soundEnabled) {
-              playBeamChime();
-            }
-          }
-        } catch {
-          // ignore malformed sideband frames
-        }
-      }
+      (rawText) => this.handleSidebandText(rawText)
     );
 
     const chunksByFile = new Map<string, Array<{ offset: number; data: Uint8Array }>>();
@@ -983,7 +1068,11 @@ class DropLinkRuntime {
     }
 
     const targetId =
-      session.creatorDeviceId === device.id ? session.peerDeviceId! : session.creatorDeviceId;
+      (session.creatorDeviceId === device.id ? session.peerDeviceId : session.creatorDeviceId) ??
+      state.pairedPeer?.deviceId;
+    if (!targetId) {
+      throw new Error("Peer device is not available.");
+    }
     this.ensureRelayChannel(session.id, targetId);
 
     const payload: SidebandBeamPayload = {
@@ -992,21 +1081,48 @@ class DropLinkRuntime {
       text,
       sentAt: new Date().toISOString(),
     };
+    const serialized = JSON.stringify(payload);
 
+    // Dual-path guaranteed delivery: send over WebRTC DataChannel when open AND over
+    // the paired signaling WebSocket relay. Receiver deduplicates by payload.id and acks back.
+    let sentViaAny = false;
     if (this.dataChannel && this.dataChannel.readyState === "open") {
-      this.dataChannel.send(JSON.stringify(payload));
-    } else if (this.relayChannel && this.relayChannel.readyState === "open") {
-      this.relayChannel.sendText(JSON.stringify(payload));
-    } else {
+      try {
+        this.dataChannel.send(serialized);
+        sentViaAny = true;
+      } catch {
+        // fall through to signaling relay
+      }
+    }
+    if (this.relayChannel && this.relayChannel.readyState === "open") {
+      try {
+        this.relayChannel.sendText(serialized);
+        sentViaAny = true;
+      } catch {
+        // ignore if primary RTC already delivered
+      }
+    } else if (this.signaling?.isConnected) {
+      this.signaling.send({
+        type: "transfer_control",
+        sessionId: session.id,
+        targetDeviceId: targetId,
+        payload: { relayKind: "text", text: serialized },
+      });
+      sentViaAny = true;
+    }
+
+    if (!sentViaAny) {
       throw new Error("Connection is not ready yet.");
     }
 
+    this.seenBeamIds.add(payload.id);
     useAppStore.getState().addBeamMessage({
       id: payload.id,
       direction: "sent",
       text: payload.text,
       sentAt: payload.sentAt,
       isUrl: looksLikeUrl(payload.text),
+      delivered: false,
     });
   }
 

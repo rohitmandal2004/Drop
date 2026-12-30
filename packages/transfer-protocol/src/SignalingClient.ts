@@ -152,11 +152,11 @@ export class SignalingClient {
   private dispatch(envelope: SignalingEnvelope): void {
     const exact = this.handlers.get(envelope.type);
     if (exact) {
-      for (const fn of exact) fn(envelope);
+      for (const fn of Array.from(exact)) fn(envelope);
     }
     const wild = this.handlers.get("*");
     if (wild) {
-      for (const fn of wild) fn(envelope);
+      for (const fn of Array.from(wild)) fn(envelope);
     }
   }
 
