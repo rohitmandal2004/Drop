@@ -509,6 +509,17 @@ class DropLinkRuntime {
     await this.bootstrapDeviceAndSignaling();
   }
 
+  refreshNearbyDevices(): void {
+    if (this.signaling?.isConnected) {
+      this.signaling.send({
+        type: "presence_ping",
+        payload: {},
+      });
+    } else if (useAppStore.getState().accessToken) {
+      void this.bootstrapDeviceAndSignaling().catch(() => {});
+    }
+  }
+
   async approvePairing(sessionId: string, peerDeviceId: string, approved: boolean): Promise<void> {
     const prompt = useAppStore.getState().pendingPairingPrompt;
     const updated = await apiClient.approveSession(sessionId, approved);

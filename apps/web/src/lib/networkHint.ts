@@ -18,16 +18,9 @@ function isPublicIpv4(ip: string): boolean {
   return true;
 }
 
-/**
- * Probes STUN briefly to resolve the router's public IPv4 address so dual-stack
- * devices (e.g. Android over IPv6 + Laptop over IPv4) on the same Wi-Fi share a room.
- */
-export async function discoverPublicIpv4Hint(
-  iceServers: IceServerConfig[],
-  timeoutMs = 800
-): Promise<string | null> {
+function probeStunIpv4(iceServers: IceServerConfig[], timeoutMs: number): Promise<string | null> {
   if (typeof RTCPeerConnection === "undefined" || iceServers.length === 0) {
-    return null;
+    return Promise.resolve(null);
   }
 
   return new Promise<string | null>((resolve) => {
@@ -57,7 +50,6 @@ export async function discoverPublicIpv4Hint(
       pc.onicecandidate = (ev) => {
         const cand = ev.candidate?.candidate;
         if (!cand) return;
-        // Format: candidate:... typ srflx ... or address field
         const parts = cand.split(" ");
         const ip = parts[4];
         if (ip && isPublicIpv4(ip)) {
@@ -72,4 +64,55 @@ export async function discoverPublicIpv4Hint(
       finish(null);
     }
   });
+}
+
+async function fetchPublicIpv4Fallback(timeoutMs: number): Promise<string | null> {
+  if (
+    typeof window === "undefined" ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+  ) {
+    return null;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch("https://api4.ipify.org?format=json", {
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { ip?: string };
+      return data.ip && isPublicIpv4(data.ip) ? data.ip : null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the router's public IPv4 address using STUN + an IPv4-only fallback so
+ * dual-stack devices (e.g. Android on IPv6 + Laptop on IPv4) on the same Wi-Fi
+ * automatically appear in each other's Same-Wi-Fi dashboard.
+ */
+export async function discoverPublicIpv4Hint(
+  iceServers: IceServerConfig[],
+  timeoutMs = 2000
+): Promise<string | null> {
+  const requireValue = async (p: Promise<string | null>): Promise<string> => {
+    const val = await p;
+    if (!val) throw new Error("no-ip");
+    return val;
+  };
+
+  try {
+    return await Promise.any([
+      requireValue(probeStunIpv4(iceServers, timeoutMs)),
+      requireValue(fetchPublicIpv4Fallback(timeoutMs)),
+    ]);
+  } catch {
+    return null;
+  }
 }

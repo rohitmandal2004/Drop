@@ -202,6 +202,24 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
       .catch(() => {});
   }, [currentDevice, wsConnected, activeSession, setActiveSession]);
 
+  // Re-sync nearby Wi-Fi devices whenever the browser tab regains focus or network returns
+  useEffect(() => {
+    const syncPresence = () => {
+      if (document.visibilityState === "visible") {
+        droplinkRuntime.refreshNearbyDevices();
+      }
+    };
+    const onOnline = () => droplinkRuntime.refreshNearbyDevices();
+    document.addEventListener("visibilitychange", syncPresence);
+    window.addEventListener("focus", syncPresence);
+    window.addEventListener("online", onOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", syncPresence);
+      window.removeEventListener("focus", syncPresence);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
+
   // Live QR countdown & auto-refresh when an open QR session expires
   useEffect(() => {
     if (!activeSession?.expiresAt || activeSession.status !== "open") {
@@ -772,9 +790,20 @@ export function SimpleDropPage({ onRetryConnect }: SimpleDropPageProps) {
                     <Wifi className={`w-4 h-4 text-[#B8F36B] ${wsConnected ? "" : "opacity-50"}`} />
                     <h2 className="text-sm font-semibold">Devices on Same Wi-Fi</h2>
                   </div>
-                  <span className="text-[11px] font-mono text-[#9AA297] tabular-nums">
-                    {nearbyDevices.length} nearby
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-mono text-[#9AA297] tabular-nums">
+                      {nearbyDevices.length} nearby
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => droplinkRuntime.refreshNearbyDevices()}
+                      aria-label="Refresh nearby devices"
+                      title="Refresh nearby devices"
+                      className="p-1 rounded-md border border-[#303730] bg-[#202520] text-[#9AA297] hover:text-[#F4F6F0] hover:border-[#B8F36B] transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
 
                 {nearbyDevices.length === 0 ? (

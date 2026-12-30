@@ -265,7 +265,11 @@ class RedisStore:
         for q in queues:
             _enqueue_bounded(q, raw)
 
-    async def subscribe_device_signal(self, device_id: str) -> AsyncIterator[dict[str, Any]]:
+    async def subscribe_device_signal(
+        self,
+        device_id: str,
+        on_ready: asyncio.Event | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
         channel = f"{SIGNAL_CHANNEL_PREFIX}{device_id}"
         if self._redis is not None:
             await self._ensure_redis_broker()
@@ -273,6 +277,8 @@ class RedisStore:
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=MAX_SUBSCRIBER_QUEUE_SIZE)
         async with self._lock:
             self._mem_channels.setdefault(channel, set()).add(queue)
+        if on_ready is not None:
+            on_ready.set()
         try:
             while True:
                 raw = await queue.get()

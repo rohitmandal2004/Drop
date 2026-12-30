@@ -156,6 +156,22 @@ async def _relay_to_peer(
         )
         return
 
+    if msg_type == "presence_ping":
+        await redis_store.set_device_online(device_id, user_id, INSTANCE_ID, ttl_seconds=90)
+        room_lists = await asyncio.gather(
+            *(redis_store.join_network_room(r, room_member_info) for r in rooms)
+        )
+        seen: set[str] = set()
+        merged_recipients: list[dict[str, Any]] = []
+        for members in room_lists:
+            for m in members:
+                mid = str(m["deviceId"])
+                if mid not in seen:
+                    seen.add(mid)
+                    merged_recipients.append(m)
+        await _broadcast_nearby(redis_store, merged_recipients)
+        return
+
     if msg_type == "room_hint":
         payload = msg.get("payload") or {}
         hint_raw = str(payload.get("publicIpv4") or "")
@@ -336,9 +352,11 @@ async def signaling_endpoint(
     }
     logger.info("ws.connected", user_id=user.user_id, device_id=device_id, rooms=rooms)
 
+    ready_event = asyncio.Event()
+
     async def forward_outbound() -> None:
         try:
-            async for payload in redis_store.subscribe_device_signal(device_id):
+            async for payload in redis_store.subscribe_device_signal(device_id, on_ready=ready_event):
                 await asyncio.wait_for(
                     websocket.send_json(payload),
                     timeout=WS_SEND_TIMEOUT_SEC,
@@ -347,8 +365,7 @@ async def signaling_endpoint(
             pass
 
     outbound_task = asyncio.create_task(forward_outbound())
-    # Give subscription task a tick to attach before room broadcast
-    await asyncio.sleep(0.02)
+    await asyncio.wait_for(ready_event.wait(), timeout=2.0)
 
     room_lists = await asyncio.gather(
         *(redis_store.join_network_room(r, room_member_info) for r in rooms)

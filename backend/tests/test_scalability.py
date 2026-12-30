@@ -305,3 +305,9 @@ def test_paired_websocket_relays_large_transfer_control_chunks(client: TestClien
         assert relayed["payload"]["relayKind"] == "bin"
         assert len(relayed["payload"]["b64"]) == 120_000
 
+        # presence_ping re-syncs nearby_devices automatically
+        ws1.send_json({"type": "presence_ping", "payload": {}})
+        refreshed = ws1.receive_json()
+        assert refreshed["type"] == "nearby_devices"
+        assert any(d["deviceId"] == d2 for d in refreshed["payload"]["devices"])
+
